@@ -1,0 +1,142 @@
+modules:
+  trigger:
+    - key: faultline-issue-trigger
+      function: issue-trigger-fn
+      events:
+        - avi:jira:created:issue
+        - avi:jira:updated:issue
+        - avi:jira:deleted:issue
+      filter:
+        ignoreSelf: true
+  consumer:
+    - key: faultline-issue-consumer
+      queue: analyze-issue
+      function: issue-consumer-fn
+    - key: faultline-scan-consumer
+      queue: scan-backlog
+      function: scan-consumer-fn
+  jira:issueContext:
+    - key: faultline-issue-context
+      resource: issue-context-ui
+      resolver:
+        function: resolver-fn
+      render: native
+      title: Faultline
+      label: Faultline
+  jira:projectPage:
+    - key: faultline-project-page
+      resource: project-page-ui
+      resolver:
+        function: resolver-fn
+      render: native
+      title: Faultline
+  function:
+    - key: issue-trigger-fn
+      handler: triggers/index.run
+    - key: issue-consumer-fn
+      handler: consumers/index.run
+      timeoutSeconds: 300
+    - key: scan-consumer-fn
+      handler: consumers/scan.run
+      timeoutSeconds: 300
+    - key: resolver-fn
+      handler: resolvers/index.handler
+    - key: scout-get-collisions-fn
+      handler: actions/scout.getCollisionsHandler
+    - key: scout-get-footprint-fn
+      handler: actions/scout.getFootprintHandler
+    - key: scout-plan-lanes-fn
+      handler: actions/scout.planLanesHandler
+    - key: scout-draft-note-fn
+      handler: actions/scout.draftNoteHandler
+    - key: scout-check-issue-fn
+      handler: actions/scout.checkIssueHandler
+  rovo:agent:
+    - key: faultline-scout
+      name: Faultline Scout
+      description: Read-only collision and lane advisor for Jira tickets.
+      prompt: >
+        You are Scout, Faultline's Jira collision assistant.
+        Only report stored footprints, collisions, and suggested lanes returned by your actions.
+        Never invent collision verdicts or reveal tickets the user cannot view.
+      actions:
+        - get-collisions
+        - get-footprint
+        - plan-lanes
+        - draft-note
+        - check-issue
+  action:
+    - key: get-collisions
+      name: Get ticket collisions
+      function: scout-get-collisions-fn
+      actionVerb: GET
+      description: Returns stored collision verdicts and quotes visible to the current user.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Jira issue key such as PAY-41.
+    - key: get-footprint
+      name: Get ticket footprint
+      function: scout-get-footprint-fn
+      actionVerb: GET
+      description: Returns stored entities, operations, and assumptions for a ticket.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Jira issue key such as PAY-41.
+    - key: plan-lanes
+      name: Plan execution lanes
+      function: scout-plan-lanes-fn
+      actionVerb: GET
+      description: Suggests execution order and parallel lanes for a comma-separated list of issue keys.
+      inputs:
+        issueKeys:
+          title: Issue Keys
+          type: string
+          required: true
+          description: Comma-separated Jira issue keys.
+    - key: draft-note
+      name: Draft coordination note
+      function: scout-draft-note-fn
+      actionVerb: GET
+      description: Generates a draft note without quotes or posting to Jira.
+      inputs:
+        collisionId:
+          title: Collision ID
+          type: string
+          required: true
+          description: Stored collision identifier.
+    - key: check-issue
+      name: Queue ticket re-check
+      function: scout-check-issue-fn
+      actionVerb: TRIGGER
+      description: Queues a Jira ticket for background collision analysis.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Jira issue key such as PAY-41.
+  sql:
+    - key: faultline-sql
+      engine: mysql
+resources:
+  - key: issue-context-ui
+    path: src/frontend/issue-context.tsx
+  - key: project-page-ui
+    path: src/frontend/project-page.tsx
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - storage:app
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/dc9ebc7d-5fcc-4f59-9fc5-850de5e16868

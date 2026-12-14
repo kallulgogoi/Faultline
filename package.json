@@ -1,0 +1,29 @@
+{
+  "name": "faultline",
+  "version": "0.1.0",
+  "description": "Faultline Jira collision detector on Atlassian Forge",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src test",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@forge/api": "8.6.0",
+    "@forge/bridge": "7.5.0",
+    "@forge/events": "2.1.7",
+    "@forge/react": "12.6.1",
+    "@forge/resolver": "2.0.2",
+    "@forge/sql": "4.0.12",
+    "react": "18.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "24.19.5",
+    "eslint": "9.39.5",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "4.1.12"
+  }
+}

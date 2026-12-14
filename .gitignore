@@ -1,0 +1,10 @@
+/node_modules/
+/.forge/
+/dist/
+/coverage/
+.vscode/
+.idea/
+*.log
+.env
+.env.*
+/jira-issue-panel-custom-ui/
