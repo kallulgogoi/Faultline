@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import api, { route } from '@forge/api';
 import { Queue, type AsyncEvent } from '@forge/events';
-import { runMigrations } from '../db/migrations';
-import { FaultlineRepository, type ScanJobRow } from '../db/repository';
-import { type AnalyzeIssueJob, pushAnalyzeJobs } from '../triggers/index';
-import { validateProjectKeys } from '../jira/permissions';
+import { runMigrations } from '../db/sql-migrations';
+import { FaultlineRepository, type ScanJobRow } from '../db/faultline-repository';
+import { type AnalyzeIssueJob, pushAnalyzeJobs } from '../triggers/jira-issue-events';
+import { validateProjectKeys } from '../jira/jira-permission-guard';
 
 export interface ScanBacklogJob {
   [key: string]: unknown;

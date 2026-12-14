@@ -7,7 +7,7 @@ import {
   validateIssueId,
   validateNonEmptyText,
   validateProjectKeys,
-} from '../src/jira/permissions';
+} from '../src/jira/jira-permission-guard';
 
 describe('permission layer', () => {
   it('bulk visibility check handles allowed, mixed, denied, and API error (fails closed)', async () => {

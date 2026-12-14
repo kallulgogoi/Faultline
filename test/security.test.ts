@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Result } from '@forge/sql';
-import { processScanPage } from '../src/consumers/scan';
-import { FaultlineRepository, type SqlExecutor } from '../src/db/repository';
+import { processScanPage } from '../src/consumers/backlog-scan-worker';
+import { FaultlineRepository, type SqlExecutor } from '../src/db/faultline-repository';
 import { getAnalyzer } from '../src/llm/index';
-import { scoutGetCollisions } from '../src/actions/scout';
-import { type JiraRequester } from '../src/jira/permissions';
+import { scoutGetCollisions } from '../src/actions/rovo-scout-actions';
+import { type JiraRequester } from '../src/jira/jira-permission-guard';
 
 describe('security review tests', () => {
   it('treats prompt-injection text in tickets as inert data', async () => {

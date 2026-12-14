@@ -1,17 +1,17 @@
 import api, { route } from '@forge/api';
 import Resolver from '@forge/resolver';
-import { buildSuggestedLanes } from '../core/lanes';
-import { runMigrations } from '../db/migrations';
+import { buildSuggestedLanes } from '../core/execution-lanes-planner';
+import { runMigrations } from '../db/sql-migrations';
 import {
   type CollisionWithIssuesRow,
   FaultlineRepository,
-} from '../db/repository';
+} from '../db/faultline-repository';
 import {
   dismissCollisionAction,
   linkCollisionIssues,
   postCollisionNote,
   previewCollisionNote,
-} from '../jira/actions';
+} from '../jira/jira-link-note-dismiss';
 import {
   checkIssuePermission,
   checkUserIsAdmin,
@@ -19,11 +19,11 @@ import {
   validateIssueId,
   validateNonEmptyText,
   validateProjectKeys,
-} from '../jira/permissions';
-import { loadSampleTickets } from '../jira/sample-data';
+} from '../jira/jira-permission-guard';
+import { loadSampleTickets } from '../jira/sample-tickets-loader';
 import { getAnalyzer } from '../llm/index';
-import { pushAnalyzeJobs } from '../triggers/index';
-import { startBacklogScan } from '../consumers/scan';
+import { pushAnalyzeJobs } from '../triggers/jira-issue-events';
+import { startBacklogScan } from '../consumers/backlog-scan-worker';
 
 const resolver = new Resolver();
 

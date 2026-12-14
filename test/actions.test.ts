@@ -4,14 +4,14 @@ import {
   type CollisionWithIssuesRow,
   FaultlineRepository,
   type SqlExecutor,
-} from '../src/db/repository';
+} from '../src/db/faultline-repository';
 import {
   dismissCollisionAction,
   linkCollisionIssues,
   postCollisionNote,
   previewCollisionNote,
-} from '../src/jira/actions';
-import { type JiraRequester } from '../src/jira/permissions';
+} from '../src/jira/jira-link-note-dismiss';
+import { type JiraRequester } from '../src/jira/jira-permission-guard';
 
 function makeCollisionRow(
   overrides: Partial<CollisionWithIssuesRow> = {},

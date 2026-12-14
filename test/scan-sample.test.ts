@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Result } from '@forge/sql';
-import { processScanPage, startBacklogScan } from '../src/consumers/scan';
-import { FaultlineRepository, type SqlExecutor } from '../src/db/repository';
-import { type JiraRequester } from '../src/jira/permissions';
-import { loadSampleTickets, SAMPLE_TICKETS } from '../src/jira/sample-data';
+import { processScanPage, startBacklogScan } from '../src/consumers/backlog-scan-worker';
+import { FaultlineRepository, type SqlExecutor } from '../src/db/faultline-repository';
+import { type JiraRequester } from '../src/jira/jira-permission-guard';
+import { loadSampleTickets, SAMPLE_TICKETS } from '../src/jira/sample-tickets-loader';
 
 describe('backlog scan and sample tickets', () => {
   it('enforces single running scan and pages in small batches', async () => {

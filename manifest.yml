@@ -32,25 +32,25 @@ modules:
       title: Faultline
   function:
     - key: issue-trigger-fn
-      handler: triggers/index.run
+      handler: triggers/jira-issue-events.run
     - key: issue-consumer-fn
-      handler: consumers/index.run
+      handler: consumers/issue-analysis-worker.run
       timeoutSeconds: 300
     - key: scan-consumer-fn
-      handler: consumers/scan.run
+      handler: consumers/backlog-scan-worker.run
       timeoutSeconds: 300
     - key: resolver-fn
-      handler: resolvers/index.handler
+      handler: resolvers/ui-resolvers.handler
     - key: scout-get-collisions-fn
-      handler: actions/scout.getCollisionsHandler
+      handler: actions/rovo-scout-actions.getCollisionsHandler
     - key: scout-get-footprint-fn
-      handler: actions/scout.getFootprintHandler
+      handler: actions/rovo-scout-actions.getFootprintHandler
     - key: scout-plan-lanes-fn
-      handler: actions/scout.planLanesHandler
+      handler: actions/rovo-scout-actions.planLanesHandler
     - key: scout-draft-note-fn
-      handler: actions/scout.draftNoteHandler
+      handler: actions/rovo-scout-actions.draftNoteHandler
     - key: scout-check-issue-fn
-      handler: actions/scout.checkIssueHandler
+      handler: actions/rovo-scout-actions.checkIssueHandler
   rovo:agent:
     - key: faultline-scout
       name: Faultline Scout
@@ -126,9 +126,9 @@ modules:
       engine: mysql
 resources:
   - key: issue-context-ui
-    path: src/frontend/issue-context.tsx
+    path: src/frontend/ticket-side-panel.tsx
   - key: project-page-ui
-    path: src/frontend/project-page.tsx
+    path: src/frontend/project-dashboard-page.tsx
 permissions:
   scopes:
     - read:jira-work

@@ -6,9 +6,9 @@ import {
   scoutGetCollisions,
   scoutGetFootprint,
   scoutPlanLanes,
-} from '../src/actions/scout';
-import { FaultlineRepository, type SqlExecutor } from '../src/db/repository';
-import { type JiraRequester } from '../src/jira/permissions';
+} from '../src/actions/rovo-scout-actions';
+import { FaultlineRepository, type SqlExecutor } from '../src/db/faultline-repository';
+import { type JiraRequester } from '../src/jira/jira-permission-guard';
 
 function makeScoutRepo(): FaultlineRepository {
   const db: SqlExecutor = {

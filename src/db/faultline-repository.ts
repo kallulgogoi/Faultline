@@ -9,7 +9,7 @@ import {
   type Operation,
   type TokenUsage,
 } from '../core/contracts';
-import { canonicalPair } from '../core/rules';
+import { canonicalPair } from '../core/collision-rules-and-ranking';
 
 export interface BoundStatement<T> {
   execute(): Promise<Result<T>>;

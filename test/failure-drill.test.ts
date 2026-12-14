@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Result } from '@forge/sql';
 import { AnalyzerError, type Analyzer } from '../src/core/contracts';
-import { processIssueJob } from '../src/consumers/pipeline';
-import { processScanPage } from '../src/consumers/scan';
-import { FaultlineRepository, type SqlExecutor } from '../src/db/repository';
+import { processIssueJob } from '../src/consumers/stage1-2-extract-and-match';
+import { processScanPage } from '../src/consumers/backlog-scan-worker';
+import { FaultlineRepository, type SqlExecutor } from '../src/db/faultline-repository';
 import { getAnalyzer } from '../src/llm/index';
 
 function makeDb(opts: { failQuery?: boolean } = {}): {

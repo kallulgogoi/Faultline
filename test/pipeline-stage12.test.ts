@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Result } from '@forge/sql';
-import { computeContentHash } from '../src/core/hash';
-import { processIssueJob } from '../src/consumers/pipeline';
-import { FaultlineRepository, type IssueStateRow, type SqlExecutor } from '../src/db/repository';
+import { computeContentHash } from '../src/core/content-hash';
+import { processIssueJob } from '../src/consumers/stage1-2-extract-and-match';
+import { FaultlineRepository, type IssueStateRow, type SqlExecutor } from '../src/db/faultline-repository';
 import { getAnalyzer } from '../src/llm/index';
-import { type JiraIssueSnapshot } from '../src/jira/client';
-import { handleIssueTrigger } from '../src/triggers/index';
+import { type JiraIssueSnapshot } from '../src/jira/jira-issue-reader';
+import { handleIssueTrigger } from '../src/triggers/jira-issue-events';
 
 function createMockRepo(initialState: IssueStateRow | null = null): {
   repo: FaultlineRepository;

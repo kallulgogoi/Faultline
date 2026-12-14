@@ -1,14 +1,14 @@
-import { buildSuggestedLanes } from '../core/lanes';
-import { runMigrations } from '../db/migrations';
-import { FaultlineRepository } from '../db/repository';
-import { previewCollisionNote } from '../jira/actions';
+import { buildSuggestedLanes } from '../core/execution-lanes-planner';
+import { runMigrations } from '../db/sql-migrations';
+import { FaultlineRepository } from '../db/faultline-repository';
+import { previewCollisionNote } from '../jira/jira-link-note-dismiss';
 import {
   checkIssuePermission,
   filterVisibleIssueIds,
   type JiraRequester,
   validateNonEmptyText,
-} from '../jira/permissions';
-import { type AnalyzeIssueJob, pushAnalyzeJobs } from '../triggers/index';
+} from '../jira/jira-permission-guard';
+import { type AnalyzeIssueJob, pushAnalyzeJobs } from '../triggers/jira-issue-events';
 
 export interface ScoutActionDeps {
   readonly repo: FaultlineRepository;

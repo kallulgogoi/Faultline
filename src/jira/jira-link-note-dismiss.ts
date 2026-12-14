@@ -2,13 +2,13 @@ import api, { route } from '@forge/api';
 import {
   type CollisionWithIssuesRow,
   type FaultlineRepository,
-} from '../db/repository';
+} from '../db/faultline-repository';
 import {
   checkIssuePermission,
   filterVisibleIssueIds,
   type JiraRequester,
   validateNonEmptyText,
-} from './permissions';
+} from './jira-permission-guard';
 
 export interface ActionResult {
   readonly ok: boolean;

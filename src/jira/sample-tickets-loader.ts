@@ -1,6 +1,6 @@
 import api, { route } from '@forge/api';
-import { type AnalyzeIssueJob, pushAnalyzeJobs } from '../triggers/index';
-import { type JiraRequester, validateProjectKeys } from './permissions';
+import { type AnalyzeIssueJob, pushAnalyzeJobs } from '../triggers/jira-issue-events';
+import { type JiraRequester, validateProjectKeys } from './jira-permission-guard';
 
 export interface SampleTicketSpec {
   readonly summary: string;

@@ -5,8 +5,8 @@ import {
   type MigrationRunnerLike,
   resetMigrationsCacheForTest,
   runMigrations,
-} from '../src/db/migrations';
-import { FaultlineRepository, type SqlExecutor } from '../src/db/repository';
+} from '../src/db/sql-migrations';
+import { FaultlineRepository, type SqlExecutor } from '../src/db/faultline-repository';
 
 interface RecordedQuery {
   query: string;

@@ -3,24 +3,24 @@ import {
   type AnalyzerTicketInput,
   type FootprintEntry,
 } from '../core/contracts';
-import { resolveEntityAlias } from '../core/entities';
-import { computeContentHash } from '../core/hash';
+import { resolveEntityAlias } from '../core/entity-normalizer';
+import { computeContentHash } from '../core/content-hash';
 import {
   type CandidateMatch,
   rankCandidates,
-} from '../core/rules';
+} from '../core/collision-rules-and-ranking';
 import {
   type CandidateFootprintRow,
   type FaultlineRepository,
-} from '../db/repository';
-import { type JiraIssueSnapshot } from '../jira/client';
-import { type AnalyzeIssueJob } from '../triggers/index';
+} from '../db/faultline-repository';
+import { type JiraIssueSnapshot } from '../jira/jira-issue-reader';
+import { type AnalyzeIssueJob } from '../triggers/jira-issue-events';
 import {
   ensureDailyBudget,
   getDailyTokenBudgetFromEnv,
   runStage34Classification,
   withTransientRetry,
-} from './stage34';
+} from './stage3-4-classify-and-verify';
 
 export interface RankedCandidate extends CandidateMatch {
   readonly selfEntry: FootprintEntry;

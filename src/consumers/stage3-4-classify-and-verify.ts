@@ -6,9 +6,9 @@ import {
   type ClassifySide,
   verifyQuoteInText,
 } from '../core/contracts';
-import { canonicalPair } from '../core/rules';
-import { type FaultlineRepository } from '../db/repository';
-import { type RankedCandidate } from './pipeline';
+import { canonicalPair } from '../core/collision-rules-and-ranking';
+import { type FaultlineRepository } from '../db/faultline-repository';
+import { type RankedCandidate } from './stage1-2-extract-and-match';
 
 export const DEFAULT_DAILY_TOKEN_BUDGET = 100_000;
 

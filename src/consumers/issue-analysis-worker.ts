@@ -1,14 +1,14 @@
 import { InvocationError, InvocationErrorCode, type AsyncEvent } from '@forge/events';
 import { AnalyzerError } from '../core/contracts';
-import { runMigrations } from '../db/migrations';
-import { FaultlineRepository } from '../db/repository';
+import { runMigrations } from '../db/sql-migrations';
+import { FaultlineRepository } from '../db/faultline-repository';
 import {
   fetchIssueForAnalysis,
   JiraFetchError,
-} from '../jira/client';
+} from '../jira/jira-issue-reader';
 import { getAnalyzer } from '../llm/index';
-import { type AnalyzeIssueJob } from '../triggers/index';
-import { processIssueJob } from './pipeline';
+import { type AnalyzeIssueJob } from '../triggers/jira-issue-events';
+import { processIssueJob } from './stage1-2-extract-and-match';
 
 export async function run(event: AsyncEvent<AnalyzeIssueJob>): Promise<void | InvocationError> {
   await runMigrations();

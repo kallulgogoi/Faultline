@@ -18,7 +18,7 @@ import ForgeReconciler, {
   TextArea,
   Textfield,
 } from '@forge/react';
-import { extractInputValue, invokeFn } from './bridge';
+import { extractInputValue, invokeFn } from './forge-bridge-helpers';
 
 interface CollisionCard {
   id: string;

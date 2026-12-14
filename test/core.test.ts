@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { OPERATIONS } from '../src/core/contracts';
-import { adfToText } from '../src/core/adf';
-import { normalizeEntityName, resolveEntityAlias } from '../src/core/entities';
-import { computeContentHash } from '../src/core/hash';
+import { adfToText } from '../src/core/adf-to-text';
+import { normalizeEntityName, resolveEntityAlias } from '../src/core/entity-normalizer';
+import { computeContentHash } from '../src/core/content-hash';
 import {
   canonicalPair,
   evaluateOperationPair,
   operationRiskScore,
   rankCandidates,
-} from '../src/core/rules';
+} from '../src/core/collision-rules-and-ranking';
 
 describe('adfToText', () => {
   it('handles empty, null, undefined, and plain strings', () => {

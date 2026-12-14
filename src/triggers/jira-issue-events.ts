@@ -1,6 +1,6 @@
 import { Queue } from '@forge/events';
-import { runMigrations } from '../db/migrations';
-import { FaultlineRepository } from '../db/repository';
+import { runMigrations } from '../db/sql-migrations';
+import { FaultlineRepository } from '../db/faultline-repository';
 
 export interface IssueTriggerEvent {
   eventType?: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSuggestedLanes } from '../src/core/lanes';
+import { buildSuggestedLanes } from '../src/core/execution-lanes-planner';
 
 describe('buildSuggestedLanes', () => {
   it('orders chains into sequential steps and keeps unconnected tickets in step 1', () => {

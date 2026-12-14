@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Result } from '@forge/sql';
 import { AnalyzerError, type Analyzer } from '../src/core/contracts';
-import { runStage34Classification } from '../src/consumers/stage34';
+import { runStage34Classification } from '../src/consumers/stage3-4-classify-and-verify';
 import {
   type CollisionRow,
   FaultlineRepository,
   type SqlExecutor,
   type UsageDailyRow,
-} from '../src/db/repository';
+} from '../src/db/faultline-repository';
 import { getAnalyzer } from '../src/llm/index';
-import { type RankedCandidate } from '../src/consumers/pipeline';
+import { type RankedCandidate } from '../src/consumers/stage1-2-extract-and-match';
 
 function createStage34MockRepo(opts: {
   existingCollision?: CollisionRow | null;

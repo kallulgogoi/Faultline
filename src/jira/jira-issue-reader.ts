@@ -1,5 +1,5 @@
 import api, { route } from '@forge/api';
-import { adfToText } from '../core/adf';
+import { adfToText } from '../core/adf-to-text';
 
 export interface JiraIssueSnapshot {
   readonly issueId: string;

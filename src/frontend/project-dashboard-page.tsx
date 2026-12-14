@@ -24,7 +24,7 @@ import ForgeReconciler, {
   Text,
   Textfield,
 } from '@forge/react';
-import { extractInputValue, extractSelectValue, invokeFn } from './bridge';
+import { extractInputValue, extractSelectValue, invokeFn } from './forge-bridge-helpers';
 
 interface OverviewItem {
   id: string;
