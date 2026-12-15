@@ -106,31 +106,54 @@ describe('entities and content hash', () => {
 });
 
 describe('rules, candidate ranking, and pair ordering', () => {
-  it('skips AI only for depend_on + depend_on and sends all other pairs (including unlisted)', () => {
+  it('keeps depend_on + depend_on candidates for assumption-compatibility analysis', () => {
     for (const opA of OPERATIONS) {
       for (const opB of OPERATIONS) {
-        const decision = evaluateOperationPair(opA, opB);
-        if (opA === 'depend_on' && opB === 'depend_on') {
-          expect(decision.sendToAi).toBe(false);
-          expect(decision.defaultVerdict).toBe('benign_overlap');
-        } else {
-          expect(decision.sendToAi).toBe(true);
-        }
+        expect(evaluateOperationPair(opA, opB).sendToAi).toBe(true);
       }
     }
   });
 
-  it('ranks riskier candidates first, skips benign-only, and caps at maxCandidates', () => {
+  it('filters only clearly identical read/read assumptions as obvious benign overlap', () => {
+    const sameAssumption = {
+      otherIssueId: '101',
+      sharedEntity: 'customer.tier',
+      opSelf: 'depend_on' as const,
+      opOther: 'depend_on' as const,
+      assumptionSelf: 'The field is a string containing the customer tier',
+      assumptionOther: '  The field is a string containing the customer tier  ',
+      entityTypeSelf: 'api' as const,
+      entityTypeOther: 'api' as const,
+    };
+    const contradictoryAssumptions = {
+      ...sameAssumption,
+      otherIssueId: '102',
+      assumptionOther: 'The field is an integer tier identifier',
+    };
+
+    const ranked = rankCandidates([sameAssumption, contradictoryAssumptions], 10);
+    expect(ranked.selected.map((pair) => pair.otherIssueId)).toEqual(['102']);
+    expect(ranked.selected[0]?.matches).toHaveLength(1);
+  });
+
+  it('groups all shared footprint matches before ranking and limiting distinct ticket pairs', () => {
     const candidates = [
       { otherIssueId: '101', sharedEntity: 'customer.tier', opSelf: 'depend_on' as const, opOther: 'depend_on' as const },
-      { otherIssueId: '102', sharedEntity: 'customer.tier', opSelf: 'add' as const, opOther: 'depend_on' as const },
-      { otherIssueId: '103', sharedEntity: 'customer.tier', opSelf: 'remove' as const, opOther: 'depend_on' as const },
-      { otherIssueId: '104', sharedEntity: 'customer.tier', opSelf: 'change' as const, opOther: 'depend_on' as const },
+      { otherIssueId: '101', sharedEntity: 'customer.plan_id', opSelf: 'add' as const, opOther: 'depend_on' as const },
+      { otherIssueId: '101', sharedEntity: 'customer.status', opSelf: 'remove' as const, opOther: 'depend_on' as const },
+      { otherIssueId: '102', sharedEntity: 'order.status', opSelf: 'change' as const, opOther: 'depend_on' as const },
+      { otherIssueId: '103', sharedEntity: 'invoice.amount', opSelf: 'add' as const, opOther: 'depend_on' as const },
     ];
 
     const ranked = rankCandidates(candidates, 2);
     expect(ranked.hasMore).toBe(true);
-    expect(ranked.selected.map((c) => c.otherIssueId)).toEqual(['103', '104']);
+    expect(ranked.selected.map((pair) => pair.otherIssueId)).toEqual(['101', '102']);
+    expect(ranked.selected[0]?.matches.map((match) => match.sharedEntity)).toEqual([
+      'customer.status',
+      'customer.plan_id',
+      'customer.tier',
+    ]);
+    expect(ranked.selected[0]?.riskScore).toBe(100);
     expect(operationRiskScore('remove', 'depend_on')).toBeGreaterThan(
       operationRiskScore('add', 'depend_on'),
     );

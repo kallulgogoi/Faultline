@@ -63,15 +63,19 @@ export interface ExtractResult {
   readonly usage: TokenUsage;
 }
 
-export interface ClassifySide {
-  readonly issueId: string;
-  readonly issueKey: string;
-  readonly summary: string;
-  readonly description: string;
-  readonly footprint: FootprintEntry;
+export interface ClassifySide extends AnalyzerTicketInput {
+  /** Relevant extracted footprints for this ticket in the shortlisted pair. */
+  readonly footprints: readonly FootprintEntry[];
+}
+
+export interface SharedEntityMatch {
+  readonly entity: string;
+  readonly footprintA: FootprintEntry;
+  readonly footprintB: FootprintEntry;
 }
 
 export interface ClassifyResult {
+  readonly primaryEntity: string;
   readonly verdict: CollisionVerdict;
   readonly direction: CollisionDirection;
   readonly suggestedOrder: string;
@@ -112,7 +116,7 @@ export interface Analyzer {
   classify(
     sideA: ClassifySide,
     sideB: ClassifySide,
-    sharedEntity: string,
+    sharedEntities: readonly SharedEntityMatch[],
   ): Promise<ClassifyResult>;
 }
 
@@ -120,7 +124,6 @@ const MAX_ENTITY_LENGTH = 120;
 const MAX_ASSUMPTION_LENGTH = 500;
 const MAX_QUOTE_LENGTH = 500;
 const MAX_REASON_LENGTH = 500;
-const MAX_SUGGESTED_ORDER_LENGTH = 300;
 const MAX_ENTRIES_PER_TICKET = 25;
 
 export function normalizeWhitespace(text: string): string {
@@ -243,12 +246,25 @@ export function validateClassifyResult(
   raw: unknown,
   sideA: AnalyzerTicketInput,
   sideB: AnalyzerTicketInput,
+  sharedEntities: readonly SharedEntityMatch[],
 ): ClassifyResult {
   if (typeof raw !== 'object' || raw === null) {
     throw new AnalyzerError('Classify result must be an object', 'INVALID_OUTPUT', false);
   }
   const obj = raw as Record<string, unknown>;
   const usage = validateTokenUsage(obj.usage);
+  if (sharedEntities.length === 0) {
+    throw new AnalyzerError('Classification requires at least one shared entity', 'INVALID_OUTPUT', false);
+  }
+  for (const relationship of sharedEntities) {
+    if (
+      relationship.entity.trim().length === 0 ||
+      relationship.footprintA.entity !== relationship.entity ||
+      relationship.footprintB.entity !== relationship.entity
+    ) {
+      throw new AnalyzerError('Shared entity footprints do not match their canonical entity', 'INVALID_OUTPUT', false);
+    }
+  }
 
   if (!isOneOf(obj.verdict, COLLISION_VERDICTS)) {
     throw new AnalyzerError('Unknown collision verdict', 'INVALID_OUTPUT', false);
@@ -256,14 +272,38 @@ export function validateClassifyResult(
   if (!isOneOf(obj.direction, COLLISION_DIRECTIONS)) {
     throw new AnalyzerError('Unknown collision direction', 'INVALID_OUTPUT', false);
   }
+  if (obj.verdict === 'ordering_dependency' && obj.direction === 'none') {
+    throw new AnalyzerError('Ordering dependency requires an execution direction', 'INVALID_OUTPUT', false);
+  }
+  if (obj.verdict !== 'ordering_dependency' && obj.direction !== 'none') {
+    throw new AnalyzerError('Only ordering dependencies may specify an execution direction', 'INVALID_OUTPUT', false);
+  }
   if (!isOneOf(obj.confidence, CONFIDENCE_LEVELS)) {
     throw new AnalyzerError('Unknown confidence level', 'INVALID_OUTPUT', false);
   }
 
+  const primaryEntity = validateNonEmptyString(
+    obj.primaryEntity,
+    'primaryEntity',
+    MAX_ENTITY_LENGTH,
+  );
+  const primaryRelationships = sharedEntities.filter(
+    (relationship) => relationship.entity === primaryEntity,
+  );
+  if (primaryRelationships.length === 0) {
+    throw new AnalyzerError('primaryEntity is not one of the shared entities', 'INVALID_OUTPUT', false);
+  }
+
   const suggestedOrder =
-    typeof obj.suggestedOrder === 'string'
-      ? obj.suggestedOrder.trim().slice(0, MAX_SUGGESTED_ORDER_LENGTH)
-      : '';
+    obj.verdict === 'ordering_dependency'
+      ? obj.direction === 'a_before_b'
+        ? `${sideA.issueKey} first, then ${sideB.issueKey}`
+        : `${sideB.issueKey} first, then ${sideA.issueKey}`
+      : obj.verdict === 'conflict'
+        ? 'Resolve the conflict before scheduling either ticket.'
+        : obj.verdict === 'duplicate_work'
+          ? 'Consolidate the duplicate work before scheduling implementation.'
+          : 'No strict execution order is required.';
   const reason = validateNonEmptyString(obj.reason, 'reason', MAX_REASON_LENGTH);
   const quoteA = validateNonEmptyString(obj.quoteA, 'quoteA', MAX_QUOTE_LENGTH);
   const quoteB = validateNonEmptyString(obj.quoteB, 'quoteB', MAX_QUOTE_LENGTH);
@@ -277,8 +317,17 @@ export function validateClassifyResult(
   if (!verifyQuoteInText(quoteB, textB)) {
     throw new AnalyzerError('quoteB does not appear in ticket B text', 'INVALID_OUTPUT', false);
   }
+  const supportsPrimaryRelationship = primaryRelationships.some(
+    (relationship) =>
+      verifyQuoteInText(quoteA, relationship.footprintA.quote) &&
+      verifyQuoteInText(quoteB, relationship.footprintB.quote),
+  );
+  if (!supportsPrimaryRelationship) {
+    throw new AnalyzerError('Quotes do not support the selected primary shared entity relationship', 'INVALID_OUTPUT', false);
+  }
 
   return {
+    primaryEntity,
     verdict: obj.verdict,
     direction: obj.direction,
     suggestedOrder,

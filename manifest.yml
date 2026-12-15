@@ -51,6 +51,19 @@ modules:
       handler: actions/rovo-scout-actions.draftNoteHandler
     - key: scout-check-issue-fn
       handler: actions/rovo-scout-actions.checkIssueHandler
+    - key: mcp-explain-conflict-fn
+      handler: actions/rovo-scout-actions.explainConflictHandler
+    - key: mcp-project-risks-fn
+      handler: actions/rovo-scout-actions.getProjectRisksHandler
+  rovo:mcp:
+    - key: faultline-mcp
+      name: FAULTLINE MCP
+      tools:
+        - find_collisions
+        - get_footprint
+        - explain_conflict
+        - suggest_work_order
+        - get_project_risks
   rovo:agent:
     - key: faultline-scout
       name: Faultline Scout
@@ -121,6 +134,61 @@ modules:
           type: string
           required: true
           description: Jira issue key such as PAY-41.
+    - key: find_collisions
+      name: Find ticket collisions
+      function: scout-get-collisions-fn
+      actionVerb: GET
+      description: Find stored FAULTLINE collisions for a Jira issue, including all shared entities and evidence.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: true
+          description: Issue key such as PAY-41.
+    - key: get_footprint
+      name: Get ticket footprint
+      function: scout-get-footprint-fn
+      actionVerb: GET
+      description: Retrieve validated, stored technical footprints for a Jira issue.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: true
+          description: Issue key such as PAY-41.
+    - key: explain_conflict
+      name: Explain a collision
+      function: mcp-explain-conflict-fn
+      actionVerb: GET
+      description: Explain a stored collision using its verified evidence and suggested order.
+      inputs:
+        collisionId:
+          title: Collision ID
+          type: string
+          required: true
+          description: Stored FAULTLINE collision identifier.
+    - key: suggest_work_order
+      name: Suggest work order
+      function: scout-plan-lanes-fn
+      actionVerb: GET
+      description: Suggest a safe implementation order and parallel execution lanes for Jira issues.
+      inputs:
+        issueKeys:
+          title: Jira issue keys
+          type: string
+          required: true
+          description: Comma-separated Jira issue keys.
+    - key: get_project_risks
+      name: Get project risks
+      function: mcp-project-risks-fn
+      actionVerb: GET
+      description: Summarize stored active collision risks for a Jira project, respecting issue visibility.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: Jira project key such as DEMO.
   sql:
     - key: faultline-sql
       engine: mysql
@@ -144,3 +212,10 @@ app:
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/dc9ebc7d-5fcc-4f59-9fc5-850de5e16868
+  rovo:
+    tag: faultln
+    description: Jira ticket collision detection, evidence and safe work ordering
+    keywords:
+      - jira-collisions
+      - ticket-risks
+      - work-order

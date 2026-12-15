@@ -34,19 +34,26 @@ describe('buildSuggestedLanes', () => {
 
   it('detects cycles and flags duplicate work groups', () => {
     const res = buildSuggestedLanes(
-      ['A-1', 'A-2', 'D-1', 'D-2'],
+      ['A-1', 'A-2', 'A-3', 'D-1', 'D-2'],
       [
         {
           issueA: 'A-1',
           issueB: 'A-2',
-          verdict: 'conflict',
+          verdict: 'ordering_dependency',
           direction: 'a_before_b',
           entityKey: 'x.y',
         },
         {
           issueA: 'A-2',
           issueB: 'A-1',
-          verdict: 'conflict',
+          verdict: 'ordering_dependency',
+          direction: 'a_before_b',
+          entityKey: 'x.z',
+        },
+        {
+          issueA: 'A-2',
+          issueB: 'A-3',
+          verdict: 'ordering_dependency',
           direction: 'a_before_b',
           entityKey: 'x.z',
         },
@@ -62,9 +69,12 @@ describe('buildSuggestedLanes', () => {
 
     expect(res.cycles).toEqual(['A-1', 'A-2']);
     expect(res.duplicateGroups).toEqual([['D-1', 'D-2']]);
+    expect(res.steps.flatMap((step) => step.tickets)).not.toContain('A-3');
+    expect(res.steps.flatMap((step) => step.tickets)).not.toContain('D-1');
+    expect(res.blockedTickets).toEqual(['A-1', 'A-2', 'A-3', 'D-1', 'D-2']);
   });
 
-  it('never places undirected conflicting tickets in the same step', () => {
+  it('blocks unresolved conflicts instead of inventing a sequential execution order', () => {
     const res = buildSuggestedLanes(
       ['T-1', 'T-2'],
       [
@@ -78,9 +88,10 @@ describe('buildSuggestedLanes', () => {
       ],
     );
 
-    expect(res.steps).toEqual([
-      { step: 1, tickets: ['T-1'] },
-      { step: 2, tickets: ['T-2'] },
+    expect(res.steps).toEqual([]);
+    expect(res.blockedPairs).toEqual([
+      { issueA: 'T-1', issueB: 'T-2', verdict: 'conflict', direction: 'none', entityKey: 'customer.tier' },
     ]);
+    expect(res.blockedTickets).toEqual(['T-1', 'T-2']);
   });
 });

@@ -31,6 +31,7 @@ interface OverviewItem {
   issueAKey: string;
   issueBKey: string;
   entityKey: string;
+  sharedEntities: string[];
   verdict: string;
   confidence: string;
   reason: string;
@@ -68,6 +69,8 @@ interface LaneStep {
 interface SuggestedLanes {
   steps: LaneStep[];
   duplicateGroups: string[][];
+  blockedPairs: Array<{ issueA: string; issueB: string; entityKey: string }>;
+  blockedTickets: string[];
   cycles: string[];
   unconnected: string[];
   note: string;
@@ -359,6 +362,9 @@ function ProjectPageApp(): React.ReactElement {
                             on <Strong>{item.entityKey}</Strong> ({item.confidence}{' '}
                             confidence)
                           </Text>
+                          {item.sharedEntities.length > 1 && (
+                            <Text>Also affects: {item.sharedEntities.filter((entity) => entity !== item.entityKey).join(', ')}</Text>
+                          )}
                         </Inline>
                         <Text>{item.reason}</Text>
                         {item.suggestedOrder && (
@@ -412,12 +418,22 @@ function ProjectPageApp(): React.ReactElement {
                     {lanesData.duplicateGroups.length > 0 && (
                       <Box padding="space.150" backgroundColor="color.background.neutral">
                         <Text>
-                          <Strong>Duplicate groups (merge):</Strong>{' '}
+                          <Strong>Duplicate groups (consolidate):</Strong>{' '}
                           {lanesData.duplicateGroups
                             .map((g) => g.join(' = '))
                             .join(' | ')}
                         </Text>
                       </Box>
+                    )}
+                    {lanesData.blockedPairs.length > 0 && (
+                      <SectionMessage appearance="warning">
+                        <Text>
+                          <Strong>Blocked relationships — do not schedule yet:</Strong>{' '}
+                          {lanesData.blockedPairs
+                            .map((pair) => `${pair.issueA} ↔ ${pair.issueB} (${pair.entityKey})`)
+                            .join('; ')}
+                        </Text>
+                      </SectionMessage>
                     )}
                     {lanesData.cycles.length > 0 && (
                       <SectionMessage appearance="warning">
@@ -426,6 +442,9 @@ function ProjectPageApp(): React.ReactElement {
                           {lanesData.cycles.join(', ')}
                         </Text>
                       </SectionMessage>
+                    )}
+                    {lanesData.blockedTickets.length > 0 && (
+                      <Text>Not scheduled: {lanesData.blockedTickets.join(', ')}</Text>
                     )}
                   </Stack>
                 )}

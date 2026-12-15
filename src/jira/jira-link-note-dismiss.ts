@@ -77,6 +77,30 @@ export async function linkCollisionIssues(params: {
     };
   }
 
+  const settings = await params.repo.getSettings();
+  if (row.verdict === 'conflict' || row.verdict === 'benign_overlap') {
+    return {
+      ok: false,
+      message: 'This verdict does not establish a safe Jira link direction. Resolve or review it manually.',
+    };
+  }
+
+  if (
+    row.verdict === 'ordering_dependency' &&
+    (row.direction === 'none' || linkTypeName !== settings.linkTypes.dependency)
+  ) {
+    return {
+      ok: false,
+      message: 'Ordering dependencies require the configured dependency link and a valid execution direction.',
+    };
+  }
+  if (row.verdict === 'duplicate_work' && linkTypeName !== settings.linkTypes.duplicate) {
+    return {
+      ok: false,
+      message: 'Duplicate work must use the configured duplicate link type.',
+    };
+  }
+
   const [canLinkA, canLinkB] = await Promise.all([
     checkIssuePermission(String(row.issue_a), 'LINK_ISSUES', requestAsUser),
     checkIssuePermission(String(row.issue_b), 'LINK_ISSUES', requestAsUser),
@@ -88,10 +112,19 @@ export async function linkCollisionIssues(params: {
     };
   }
 
+  // For a Blocks link, inwardIssue is the prerequisite and outwardIssue is the dependent ticket.
   const inwardKey =
-    row.direction === 'b_before_a' ? row.issue_b_key : row.issue_a_key;
+    row.verdict === 'ordering_dependency'
+      ? row.direction === 'b_before_a'
+        ? row.issue_b_key
+        : row.issue_a_key
+      : row.issue_a_key;
   const outwardKey =
-    row.direction === 'b_before_a' ? row.issue_a_key : row.issue_b_key;
+    row.verdict === 'ordering_dependency'
+      ? row.direction === 'b_before_a'
+        ? row.issue_a_key
+        : row.issue_b_key
+      : row.issue_b_key;
 
   // Check existing links first (prevents duplicates on double click or existing link).
   const checkRes = await requestAsUser(

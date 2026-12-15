@@ -23,6 +23,7 @@ import { extractInputValue, invokeFn } from './forge-bridge-helpers';
 interface CollisionCard {
   id: string;
   entityKey: string;
+  sharedEntities: string[];
   verdict: string;
   direction: string;
   confidence: string;
@@ -270,6 +271,13 @@ function IssueContextApp(): React.ReactElement {
                 <Text>({card.confidence} confidence)</Text>
               </Inline>
 
+              {card.sharedEntities.length > 1 && (
+                <Text>
+                  <Strong>Other shared entities:</Strong>{' '}
+                  {card.sharedEntities.filter((entity) => entity !== card.entityKey).join(', ')}
+                </Text>
+              )}
+
               <Stack space="space.050">
                 <Text>
                   <Strong>{card.otherKey}:</Strong> {card.otherSummary}
@@ -291,29 +299,33 @@ function IssueContextApp(): React.ReactElement {
               </Stack>
 
               <Inline space="space.075" shouldWrap>
-                <Button
-                  appearance="primary"
-                  isDisabled={busy}
-                  onClick={() =>
-                    setLinkModal({
-                      card,
-                      linkTypeName: data.linkTypes.dependency,
-                    })
-                  }
-                >
-                  Link dependency
-                </Button>
-                <Button
-                  isDisabled={busy}
-                  onClick={() =>
-                    setLinkModal({
-                      card,
-                      linkTypeName: data.linkTypes.duplicate,
-                    })
-                  }
-                >
-                  Link duplicate
-                </Button>
+                {card.verdict === 'ordering_dependency' && card.direction !== 'none' && (
+                  <Button
+                    appearance="primary"
+                    isDisabled={busy}
+                    onClick={() =>
+                      setLinkModal({
+                        card,
+                        linkTypeName: data.linkTypes.dependency,
+                      })
+                    }
+                  >
+                    Link dependency
+                  </Button>
+                )}
+                {card.verdict === 'duplicate_work' && (
+                  <Button
+                    isDisabled={busy}
+                    onClick={() =>
+                      setLinkModal({
+                        card,
+                        linkTypeName: data.linkTypes.duplicate,
+                      })
+                    }
+                  >
+                    Link duplicate
+                  </Button>
+                )}
                 <Button
                   isDisabled={busy}
                   onClick={() => void openNoteModal(card)}

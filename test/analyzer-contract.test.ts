@@ -61,9 +61,10 @@ vi.mock('@forge/llm', () => ({
                 function: {
                   name: 'record_collision',
                   arguments: {
-                    verdict: 'conflict',
-                    direction: 'a_before_b',
-                    suggestedOrder: 'PAY-41 first',
+                    primaryEntity: 'customer.tier',
+                    verdict: 'ordering_dependency',
+                    direction: 'b_before_a',
+                    suggestedOrder: 'MOB-17 first, then PAY-41',
                     reason: 'PAY-41 removes tier',
                     quoteA: 'Replace the `tier` string in the Customer API response',
                     quoteB: "when the customer's tier is `gold`",
@@ -138,13 +139,13 @@ describe('Analyzer contract suite against getAnalyzer()', () => {
       summary: 'Move Customer API to plan IDs',
       description:
         'Replace the `tier` string in the Customer API response with a numeric `plan_id`.',
-      footprint: {
+      footprints: [{
         entity: 'customer.tier',
         entityType: 'api' as const,
         operation: 'remove' as const,
         assumption: 'Consumers move to plan_id',
         quote: 'Replace the `tier` string in the Customer API response',
-      },
+      }],
     };
     const sideB = {
       issueId: '10017',
@@ -152,16 +153,20 @@ describe('Analyzer contract suite against getAnalyzer()', () => {
       summary: 'Gold badge on profile',
       description:
         "Show a gold badge on the profile screen when the customer's tier is `gold`.",
-      footprint: {
+      footprints: [{
         entity: 'customer.tier',
         entityType: 'api' as const,
         operation: 'depend_on' as const,
         assumption: 'tier exists',
         quote: "when the customer's tier is `gold`",
-      },
+      }],
     };
 
-    const verdict = await analyzer.classify(sideA, sideB, 'customer.tier');
+    const verdict = await analyzer.classify(sideA, sideB, [{
+      entity: 'customer.tier',
+      footprintA: sideA.footprints[0]!,
+      footprintB: sideB.footprints[0]!,
+    }]);
     expect(COLLISION_VERDICTS).toContain(verdict.verdict);
     expect(COLLISION_DIRECTIONS).toContain(verdict.direction);
     expect(CONFIDENCE_LEVELS).toContain(verdict.confidence);

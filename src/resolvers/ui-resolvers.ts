@@ -5,6 +5,7 @@ import { runMigrations } from '../db/sql-migrations';
 import {
   type CollisionWithIssuesRow,
   FaultlineRepository,
+  getCollisionSharedEntityNames,
 } from '../db/faultline-repository';
 import {
   dismissCollisionAction,
@@ -50,6 +51,7 @@ function getContextProjectKey(context: unknown): string | undefined {
 export interface VisibleCollisionCard {
   readonly id: string;
   readonly entityKey: string;
+  readonly sharedEntities: readonly string[];
   readonly verdict: string;
   readonly direction: string;
   readonly confidence: string;
@@ -63,6 +65,7 @@ export interface VisibleCollisionCard {
   readonly updatedAt: number;
 }
 
+
 function toCard(
   row: CollisionWithIssuesRow,
   currentIssueId: string,
@@ -71,6 +74,7 @@ function toCard(
   return {
     id: row.id,
     entityKey: row.entity_key,
+    sharedEntities: getCollisionSharedEntityNames(row),
     verdict: row.verdict,
     direction: row.direction,
     confidence: row.confidence,
@@ -271,6 +275,7 @@ resolver.define('getProjectOverview', async (req) => {
       issueAKey: row.issue_a_key,
       issueBKey: row.issue_b_key,
       entityKey: row.entity_key,
+      sharedEntities: getCollisionSharedEntityNames(row),
       verdict: row.verdict,
       confidence: row.confidence,
       reason: row.reason,

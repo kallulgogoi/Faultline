@@ -58,6 +58,8 @@ describe('migrations', () => {
       expect(step.statement.toUpperCase()).not.toContain('FOREIGN KEY');
       expect(step.statement.toUpperCase()).not.toContain('REFERENCES');
     }
+    expect(MIGRATIONS.find((step) => step.name === 'v013_add_collision_shared_entities')?.statement)
+      .toContain('shared_entities_json MEDIUMTEXT');
   });
 });
 
@@ -121,4 +123,96 @@ describe('FaultlineRepository', () => {
       'DELETE FROM issue_state WHERE issue_id = ?',
     ]);
   });
+
+  it('records an analysis failure without overwriting the last successful footprint hash', async () => {
+    const { db, queries } = createFakeSqlExecutor();
+    const repo = new FaultlineRepository(db);
+    await repo.recordAnalysisFailure({
+      issueId: '10041',
+      issueKey: 'PAY-41',
+      projectKey: 'PAY',
+      summary: 'Move API',
+      descriptionText: 'Replace tier',
+      analysisStatus: 'budget_exceeded',
+      nowMs: 1234,
+    });
+
+    const failureWrite = queries[0];
+    expect(failureWrite?.query).toContain('INSERT INTO issue_state');
+    expect(failureWrite?.query).toContain('ON DUPLICATE KEY UPDATE');
+    expect(failureWrite?.query).not.toContain('content_hash = VALUES(content_hash)');
+    expect(failureWrite?.params).toEqual([
+      10041,
+      'PAY-41',
+      'PAY',
+      'Move API',
+      'Replace tier',
+      'budget_exceeded',
+      1234,
+    ]);
+  });
+
+  it('persists every shared footprint relationship with the pair-level collision', async () => {
+    const { db, queries } = createFakeSqlExecutor();
+    const repo = new FaultlineRepository(db);
+    const sharedEntities = [
+      {
+        entity: 'customer.tier',
+        footprintA: {
+          entity: 'customer.tier',
+          entityType: 'api' as const,
+          operation: 'depend_on' as const,
+          assumption: 'The mobile client reads tier',
+          quote: 'the customer tier',
+        },
+        footprintB: {
+          entity: 'customer.tier',
+          entityType: 'api' as const,
+          operation: 'remove' as const,
+          assumption: 'The API replaces tier',
+          quote: 'remove the tier field',
+        },
+      },
+      {
+        entity: 'customer.plan_id',
+        footprintA: {
+          entity: 'customer.plan_id',
+          entityType: 'api' as const,
+          operation: 'depend_on' as const,
+          assumption: 'The mobile client reads plan_id',
+          quote: 'reads the numeric plan_id',
+        },
+        footprintB: {
+          entity: 'customer.plan_id',
+          entityType: 'api' as const,
+          operation: 'add' as const,
+          assumption: 'The API introduces plan_id',
+          quote: 'add a numeric plan_id',
+        },
+      },
+    ];
+
+    await repo.upsertCollision({
+      issueA: '10017',
+      issueB: '10041',
+      entityKey: 'customer.tier',
+      verdict: 'ordering_dependency',
+      direction: 'a_before_b',
+      suggestedOrder: 'MOB-17 first, then PAY-41',
+      reason: 'Migrate the consumer before removing the old field.',
+      confidence: 'high',
+      quoteA: 'the customer tier',
+      quoteB: 'remove the tier field',
+      sharedEntities,
+      hashA: 'hash-mob',
+      hashB: 'hash-pay',
+      state: 'active',
+    });
+
+    const insert = queries.find((entry) => entry.query.includes('INSERT INTO collision'));
+    expect(insert).toBeDefined();
+    expect(insert?.query).toContain('shared_entities_json');
+    expect(insert?.params[11]).toBe(JSON.stringify(sharedEntities));
+  });
+
 });

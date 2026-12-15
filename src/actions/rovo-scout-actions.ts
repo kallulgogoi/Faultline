@@ -1,6 +1,6 @@
 import { buildSuggestedLanes } from '../core/execution-lanes-planner';
 import { runMigrations } from '../db/sql-migrations';
-import { FaultlineRepository } from '../db/faultline-repository';
+import { FaultlineRepository, getCollisionSharedEntityNames } from '../db/faultline-repository';
 import { previewCollisionNote } from '../jira/jira-link-note-dismiss';
 import {
   checkIssuePermission,
@@ -14,6 +14,14 @@ export interface ScoutActionDeps {
   readonly repo: FaultlineRepository;
   readonly requestAsUser?: JiraRequester;
   readonly pushJobs?: (jobs: readonly AnalyzeIssueJob[]) => Promise<void>;
+}
+
+function validateProjectKeyInput(raw: unknown): string {
+  const text = validateNonEmptyText(raw, 32).toUpperCase();
+  if (!/^[A-Z0-9_]{1,32}$/.test(text)) {
+    throw new Error('Invalid project key');
+  }
+  return text;
 }
 
 function validateIssueKeyInput(raw: unknown): string {
@@ -54,6 +62,7 @@ export async function scoutGetCollisions(
         collisionId: c.id,
         verdict: c.verdict,
         entityKey: c.entity_key,
+        sharedEntities: getCollisionSharedEntityNames(c),
         confidence: c.confidence,
         otherTicket: isA ? c.issue_b_key : c.issue_a_key,
         reason: c.reason,
@@ -172,6 +181,95 @@ export async function scoutDraftNote(
   });
 }
 
+
+export async function scoutExplainConflict(
+  payload: { collisionId?: unknown },
+  deps: ScoutActionDeps = { repo: new FaultlineRepository() },
+): Promise<unknown> {
+  const collisionId = validateNonEmptyText(payload.collisionId, 64);
+  const row = await deps.repo.getCollisionById(collisionId);
+  if (!row) {
+    return { found: false, message: 'Collision not found or not accessible.' };
+  }
+
+  const visible = await filterVisibleIssueIds(
+    [String(row.issue_a), String(row.issue_b)],
+    deps.requestAsUser,
+  );
+  if (
+    !visible.has(String(row.issue_a)) ||
+    !visible.has(String(row.issue_b))
+  ) {
+    return { found: false, message: 'Collision not found or not accessible.' };
+  }
+
+  return {
+    found: true,
+    collisionId: row.id,
+    verdict: row.verdict,
+    direction: row.direction,
+    ticketA: { key: row.issue_a_key, summary: row.issue_a_summary },
+    ticketB: { key: row.issue_b_key, summary: row.issue_b_summary },
+    sharedEntities: getCollisionSharedEntityNames(row),
+    reason: row.reason,
+    evidence: { ticketA: row.quote_a, ticketB: row.quote_b },
+    suggestedOrder: row.suggested_order,
+    confidence: row.confidence,
+    state: row.state,
+  };
+}
+
+export async function scoutGetProjectRisks(
+  payload: { projectKey?: unknown },
+  deps: ScoutActionDeps = { repo: new FaultlineRepository() },
+): Promise<unknown> {
+  const projectKey = validateProjectKeyInput(payload.projectKey);
+  const raw = await deps.repo.listCollisionsForProject(projectKey);
+  if (raw.length === 0) {
+    return {
+      projectKey,
+      totalCollisions: 0,
+      counts: { conflict: 0, ordering_dependency: 0, duplicate_work: 0, benign_overlap: 0 },
+      highestPriority: [],
+      message: 'No stored active collisions for this project.',
+    };
+  }
+
+  const ids = raw.flatMap((row) => [String(row.issue_a), String(row.issue_b)]);
+  const visible = await filterVisibleIssueIds(ids, deps.requestAsUser);
+  const rows = raw.filter(
+    (row) => visible.has(String(row.issue_a)) && visible.has(String(row.issue_b)),
+  );
+  const counts = {
+    conflict: 0,
+    ordering_dependency: 0,
+    duplicate_work: 0,
+    benign_overlap: 0,
+  };
+  for (const row of rows) {
+    counts[row.verdict] += 1;
+  }
+
+  return {
+    projectKey,
+    totalCollisions: rows.length,
+    counts,
+    highestPriority: rows
+      .filter((row) => row.verdict !== 'benign_overlap')
+      .slice(0, 20)
+      .map((row) => ({
+        collisionId: row.id,
+        ticketA: row.issue_a_key,
+        ticketB: row.issue_b_key,
+        verdict: row.verdict,
+        confidence: row.confidence,
+        sharedEntities: getCollisionSharedEntityNames(row),
+        reason: row.reason,
+        suggestedOrder: row.suggested_order,
+      })),
+  };
+}
+
 export async function scoutCheckIssue(
   payload: { issueKey?: unknown },
   deps: ScoutActionDeps = { repo: new FaultlineRepository() },
@@ -223,4 +321,14 @@ export async function draftNoteHandler(payload: { collisionId?: unknown }) {
 export async function checkIssueHandler(payload: { issueKey?: unknown }) {
   await runMigrations();
   return scoutCheckIssue(payload);
+}
+
+export async function explainConflictHandler(payload: { collisionId?: unknown }) {
+  await runMigrations();
+  return scoutExplainConflict(payload);
+}
+
+export async function getProjectRisksHandler(payload: { projectKey?: unknown }) {
+  await runMigrations();
+  return scoutGetProjectRisks(payload);
 }

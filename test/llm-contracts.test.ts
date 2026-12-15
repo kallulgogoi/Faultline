@@ -79,9 +79,10 @@ vi.mock('@forge/llm', () => ({
                 function: {
                   name: 'record_collision',
                   arguments: {
-                    verdict: 'conflict',
-                    direction: 'a_before_b',
-                    suggestedOrder: 'PAY-41 first',
+                    primaryEntity: 'customer.tier',
+                    verdict: 'ordering_dependency',
+                    direction: 'b_before_a',
+                    suggestedOrder: 'MOB-17 first, then PAY-41',
                     reason: 'PAY-41 removes tier that MOB-17 reads',
                     quoteA: 'Replace the `tier` string in the Customer API response',
                     quoteB: "when the customer's tier is `gold`",
@@ -129,14 +130,75 @@ describe('Analyzer contract and ForgeLlmAnalyzer', () => {
       ['customer.tier', 'depend_on'],
     ]);
 
-    const sideA: ClassifySide = { ...pay41, footprint: resA.entries[0]! };
-    const sideB: ClassifySide = { ...mob17, footprint: resB.entries[0]! };
-    const verdict = await analyzer.classify(sideA, sideB, 'customer.tier');
+    const sideA: ClassifySide = { ...pay41, footprints: [resA.entries[0]!] };
+    const sideB: ClassifySide = { ...mob17, footprints: [resB.entries[0]!] };
+    const sharedEntities = [{
+      entity: 'customer.tier',
+      footprintA: resA.entries[0]!,
+      footprintB: resB.entries[0]!,
+    }];
+    const verdict = await analyzer.classify(sideA, sideB, sharedEntities);
 
-    expect(verdict.verdict).toBe('conflict');
-    expect(verdict.direction).toBe('a_before_b');
+    expect(verdict.verdict).toBe('ordering_dependency');
+    expect(verdict.direction).toBe('b_before_a');
     expect(verdict.confidence).toBe('high');
     expect(verdict.usage.inputTokens).toBe(150);
+  });
+
+  it('rejects malformed extraction payloads and unknown entity types, and tolerates optional usage', async () => {
+    const missingItems = new ForgeLlmAnalyzer(() => Promise.resolve({
+      choices: [{
+        message: {
+          tool_calls: [{
+            function: { name: 'record_footprint', arguments: {} },
+          }],
+        },
+      }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    } as never));
+    await expect(missingItems.extract(pay41, [])).rejects.toMatchObject({
+      code: 'INVALID_OUTPUT',
+      retryable: false,
+    });
+
+    const unknownType = new ForgeLlmAnalyzer(() => Promise.resolve({
+      choices: [{
+        message: {
+          tool_calls: [{
+            function: {
+              name: 'record_footprint',
+              arguments: {
+                items: [{
+                  entity: 'customer.tier',
+                  entityType: 'mystery_type',
+                  operation: 'remove',
+                  assumption: 'test',
+                  quote: 'Replace the `tier` string',
+                }],
+              },
+            },
+          }],
+        },
+      }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    } as never));
+    await expect(unknownType.extract(pay41, [])).rejects.toMatchObject({
+      code: 'INVALID_OUTPUT',
+      retryable: false,
+    });
+
+    const missingUsage = new ForgeLlmAnalyzer(() => Promise.resolve({
+      choices: [{
+        message: {
+          tool_calls: [{
+            function: { name: 'record_footprint', arguments: { items: [] } },
+          }],
+        },
+      }],
+    } as never));
+    const noUsageResult = await missingUsage.extract(pay41, []);
+    expect(noUsageResult.usage.inputTokens).toBeGreaterThan(0);
+    expect(noUsageResult.usage.outputTokens).toBeGreaterThan(0);
   });
 
   it('maps rate limit and timeout errors from @forge/llm to retryable AnalyzerError', async () => {
@@ -206,9 +268,10 @@ describe('Analyzer contract and ForgeLlmAnalyzer', () => {
       },
       classify() {
         return Promise.resolve({
-          verdict: 'conflict',
-          direction: 'a_before_b',
-          suggestedOrder: 'PAY-41 first',
+          primaryEntity: 'customer.tier',
+          verdict: 'ordering_dependency',
+          direction: 'b_before_a',
+          suggestedOrder: 'MOB-17 first, then PAY-41',
           reason: 'mismatch',
           quoteA: 'invented quote',
           quoteB: "when the customer's tier is `gold`",
@@ -223,33 +286,38 @@ describe('Analyzer contract and ForgeLlmAnalyzer', () => {
 
     const sideA: ClassifySide = {
       ...pay41,
-      footprint: {
+      footprints: [{
         entity: 'customer.tier',
         entityType: 'api',
         operation: 'remove',
         assumption: 'x',
         quote: 'Replace the `tier` string',
-      },
+      }],
     };
     const sideB: ClassifySide = {
       ...mob17,
-      footprint: {
+      footprints: [{
         entity: 'customer.tier',
         entityType: 'api',
         operation: 'depend_on',
         assumption: 'y',
         quote: "when the customer's tier is `gold`",
-      },
+      }],
     };
 
-    await expect(wrapped.classify(sideA, sideB, 'customer.tier')).rejects.toThrow(
+    await expect(wrapped.classify(sideA, sideB, [{
+      entity: 'customer.tier',
+      footprintA: sideA.footprints[0]!,
+      footprintB: sideB.footprints[0]!,
+    }])).rejects.toThrow(
       /quoteA does not appear/,
     );
     expect(() =>
       validateClassifyResult(
         {
-          verdict: 'conflict',
-          direction: 'a_before_b',
+          primaryEntity: 'customer.tier',
+          verdict: 'ordering_dependency',
+          direction: 'b_before_a',
           suggestedOrder: '',
           reason: 'ok',
           quoteA: 'Replace the `tier` string',
@@ -259,7 +327,46 @@ describe('Analyzer contract and ForgeLlmAnalyzer', () => {
         },
         pay41,
         mob17,
+        [{ entity: 'customer.tier', footprintA: sideA.footprints[0]!, footprintB: sideB.footprints[0]! }],
       ),
     ).not.toThrow();
+
+    expect(() =>
+      validateClassifyResult(
+        {
+          primaryEntity: 'customer.unknown',
+          verdict: 'benign_overlap',
+          direction: 'none',
+          suggestedOrder: '',
+          reason: 'The tickets are compatible.',
+          quoteA: 'Replace the `tier` string',
+          quoteB: "when the customer's tier is `gold`",
+          confidence: 'medium',
+          usage: { inputTokens: 5, outputTokens: 5 },
+        },
+        pay41,
+        mob17,
+        [{ entity: 'customer.tier', footprintA: sideA.footprints[0]!, footprintB: sideB.footprints[0]! }],
+      ),
+    ).toThrow(/primaryEntity is not one of the shared entities/);
+
+    expect(() =>
+      validateClassifyResult(
+        {
+          primaryEntity: 'customer.tier',
+          verdict: 'ordering_dependency',
+          direction: 'none',
+          suggestedOrder: '',
+          reason: 'A strict order is required.',
+          quoteA: 'Replace the `tier` string',
+          quoteB: "when the customer's tier is `gold`",
+          confidence: 'medium',
+          usage: { inputTokens: 5, outputTokens: 5 },
+        },
+        pay41,
+        mob17,
+        [{ entity: 'customer.tier', footprintA: sideA.footprints[0]!, footprintB: sideB.footprints[0]! }],
+      ),
+    ).toThrow(/Ordering dependency requires an execution direction/);
   });
 });

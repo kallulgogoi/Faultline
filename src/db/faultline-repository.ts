@@ -7,6 +7,7 @@ import {
   type EntityType,
   type FootprintEntry,
   type Operation,
+  type SharedEntityMatch,
   type TokenUsage,
 } from '../core/contracts';
 import { canonicalPair } from '../core/collision-rules-and-ranking';
@@ -69,6 +70,7 @@ export interface CollisionRow {
   confidence: ConfidenceLevel;
   quote_a: string;
   quote_b: string;
+  shared_entities_json?: string | null;
   hash_a: string;
   hash_b: string;
   state: CollisionState;
@@ -93,6 +95,50 @@ export interface AppSettings {
   readonly linkTypes: LinkTypeMapping;
   readonly dailyTokenBudget: number;
 }
+
+
+export function getCollisionSharedEntityNames(
+  row: Pick<CollisionRow, 'entity_key' | 'shared_entities_json'>,
+): string[] {
+  const names = new Set<string>([row.entity_key]);
+
+  if (!row.shared_entities_json) {
+    return [...names];
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(row.shared_entities_json);
+
+    if (!Array.isArray(parsed)) {
+      return [...names];
+    }
+
+    // Explicitly treat parsed elements as unknown, not any.
+    const items: unknown[] = parsed;
+
+    for (const item of items) {
+      if (
+        typeof item === 'object' &&
+        item !== null &&
+        'entity' in item
+      ) {
+        const entity = item.entity;
+
+        if (
+          typeof entity === 'string' &&
+          entity.trim().length > 0
+        ) {
+          names.add(entity.trim());
+        }
+      }
+    }
+  } catch {
+    // Older or malformed rows still expose the primary entity.
+  }
+
+  return [...names];
+}
+
 
 export interface CollisionWithIssuesRow extends CollisionRow {
   issue_a_key: string;
@@ -181,6 +227,36 @@ export class FaultlineRepository {
         `UPDATE issue_state SET analysis_status = ?, updated_at = ? WHERE issue_id = ?`,
       )
       .bindParams(analysisStatus, nowMs, Number(issueId))
+      .execute();
+  }
+
+  async recordAnalysisFailure(params: {
+    issueId: string;
+    issueKey: string;
+    projectKey: string;
+    summary: string;
+    descriptionText: string;
+    analysisStatus: 'error' | 'budget_exceeded';
+    nowMs?: number;
+  }): Promise<void> {
+    const nowMs = params.nowMs ?? Date.now();
+    await this.db
+      .prepare(
+        `INSERT INTO issue_state (issue_id, issue_key, project_key, summary, description_text, content_hash, footprint_version, analysis_status, is_open, updated_at)
+         VALUES (?, ?, ?, ?, ?, '', 0, ?, 1, ?)
+         ON DUPLICATE KEY UPDATE
+           analysis_status = VALUES(analysis_status),
+           updated_at = VALUES(updated_at)`,
+      )
+      .bindParams(
+        Number(params.issueId),
+        params.issueKey,
+        params.projectKey,
+        params.summary,
+        params.descriptionText,
+        params.analysisStatus,
+        nowMs,
+      )
       .execute();
   }
 
@@ -339,7 +415,7 @@ export class FaultlineRepository {
     const pair = canonicalPair(issueId1, issueId2);
     const res = await this.db
       .prepare<CollisionRow>(
-        `SELECT id, issue_a, issue_b, entity_key, verdict, direction, suggested_order, reason, confidence, quote_a, quote_b, hash_a, hash_b, state, updated_at
+        `SELECT id, issue_a, issue_b, entity_key, verdict, direction, suggested_order, reason, confidence, quote_a, quote_b, shared_entities_json, hash_a, hash_b, state, updated_at
          FROM collision
          WHERE issue_a = ? AND issue_b = ?`,
       )
@@ -359,6 +435,7 @@ export class FaultlineRepository {
     confidence: ConfidenceLevel;
     quoteA: string;
     quoteB: string;
+    sharedEntities: readonly SharedEntityMatch[];
     hashA: string;
     hashB: string;
     state: CollisionState;
@@ -371,8 +448,8 @@ export class FaultlineRepository {
     const nowMs = params.nowMs ?? Date.now();
     await this.db
       .prepare(
-        `INSERT INTO collision (id, issue_a, issue_b, entity_key, verdict, direction, suggested_order, reason, confidence, quote_a, quote_b, hash_a, hash_b, state, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO collision (id, issue_a, issue_b, entity_key, verdict, direction, suggested_order, reason, confidence, quote_a, quote_b, shared_entities_json, hash_a, hash_b, state, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            entity_key = VALUES(entity_key),
            verdict = VALUES(verdict),
@@ -382,6 +459,7 @@ export class FaultlineRepository {
            confidence = VALUES(confidence),
            quote_a = VALUES(quote_a),
            quote_b = VALUES(quote_b),
+           shared_entities_json = VALUES(shared_entities_json),
            hash_a = VALUES(hash_a),
            hash_b = VALUES(hash_b),
            state = VALUES(state),
@@ -399,6 +477,7 @@ export class FaultlineRepository {
         params.confidence,
         params.quoteA,
         params.quoteB,
+        JSON.stringify(params.sharedEntities),
         params.hashA,
         params.hashB,
         params.state,
@@ -560,7 +639,7 @@ export class FaultlineRepository {
     const res = await this.db
       .prepare<CollisionWithIssuesRow>(
         `SELECT c.id, c.issue_a, c.issue_b, c.entity_key, c.verdict, c.direction,
-                c.suggested_order, c.reason, c.confidence, c.quote_a, c.quote_b,
+                c.suggested_order, c.reason, c.confidence, c.quote_a, c.quote_b, c.shared_entities_json,
                 c.hash_a, c.hash_b, c.state, c.updated_at,
                 a.issue_key AS issue_a_key, a.project_key AS issue_a_project,
                 a.summary AS issue_a_summary, a.content_hash AS issue_a_hash, a.is_open AS issue_a_open,
@@ -583,7 +662,7 @@ export class FaultlineRepository {
     const res = await this.db
       .prepare<CollisionWithIssuesRow>(
         `SELECT c.id, c.issue_a, c.issue_b, c.entity_key, c.verdict, c.direction,
-                c.suggested_order, c.reason, c.confidence, c.quote_a, c.quote_b,
+                c.suggested_order, c.reason, c.confidence, c.quote_a, c.quote_b, c.shared_entities_json,
                 c.hash_a, c.hash_b, c.state, c.updated_at,
                 a.issue_key AS issue_a_key, a.project_key AS issue_a_project,
                 a.summary AS issue_a_summary, a.content_hash AS issue_a_hash, a.is_open AS issue_a_open,
@@ -609,7 +688,7 @@ export class FaultlineRepository {
     const res = await this.db
       .prepare<CollisionWithIssuesRow>(
         `SELECT c.id, c.issue_a, c.issue_b, c.entity_key, c.verdict, c.direction,
-                c.suggested_order, c.reason, c.confidence, c.quote_a, c.quote_b,
+                c.suggested_order, c.reason, c.confidence, c.quote_a, c.quote_b, c.shared_entities_json,
                 c.hash_a, c.hash_b, c.state, c.updated_at,
                 a.issue_key AS issue_a_key, a.project_key AS issue_a_project,
                 a.summary AS issue_a_summary, a.content_hash AS issue_a_hash, a.is_open AS issue_a_open,
