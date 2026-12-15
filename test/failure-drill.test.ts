@@ -1,10 +1,48 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Result } from '@forge/sql';
 import { AnalyzerError, type Analyzer } from '../src/core/contracts';
 import { processIssueJob } from '../src/consumers/stage1-2-extract-and-match';
 import { processScanPage } from '../src/consumers/backlog-scan-worker';
 import { FaultlineRepository, type SqlExecutor } from '../src/db/faultline-repository';
 import { getAnalyzer } from '../src/llm/index';
+
+vi.mock('@forge/llm', () => ({
+  chat: vi.fn(() =>
+    Promise.resolve({
+      choices: [
+        {
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [
+              {
+                id: 'tc-1',
+                type: 'function',
+                index: 0,
+                function: {
+                  name: 'record_footprint',
+                  arguments: {
+                    items: [
+                      {
+                        entity: 'customer.tier',
+                        entityType: 'api',
+                        operation: 'remove',
+                        assumption: 'move to plan_id',
+                        quote: 'Replace the `tier` string in the Customer API response',
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ],
+      usage: { input_tokens: 60, output_tokens: 20 },
+    }),
+  ),
+}));
 
 function makeDb(opts: { failQuery?: boolean } = {}): {
   repo: FaultlineRepository;

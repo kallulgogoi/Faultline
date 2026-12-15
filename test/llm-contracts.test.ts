@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AnalyzerError,
   type Analyzer,
@@ -7,7 +7,96 @@ import {
   validateClassifyResult,
   validateExtractResult,
 } from '../src/core/contracts';
+import { ForgeLlmAnalyzer } from '../src/llm/forge-llm';
 import { createValidatedAnalyzer, getAnalyzer } from '../src/llm/index';
+
+vi.mock('@forge/llm', () => ({
+  chat: vi.fn((prompt: { tools?: Array<{ function: { name: string } }>; messages: Array<{ content: string }> }) => {
+    const toolName = prompt.tools?.[0]?.function.name;
+    const userMsg = prompt.messages[1]?.content ?? '';
+    if (toolName === 'record_footprint') {
+      const items = userMsg.includes('Replace the `tier` string')
+        ? [
+            {
+              entity: 'customer.tier',
+              entityType: 'endpoint',
+              operation: 'remove',
+              assumption: 'Consumers move to plan_id',
+              quote: 'Replace the `tier` string in the Customer API response',
+            },
+            {
+              entity: 'customer.plan_id',
+              entityType: 'field',
+              operation: 'add',
+              assumption: 'plan_id is numeric',
+              quote: 'with a numeric `plan_id`',
+            },
+          ]
+        : userMsg.includes("when the customer's tier is `gold`")
+          ? [
+              {
+                entity: 'customer.tier',
+                entityType: 'field',
+                operation: 'depend_on',
+                assumption: 'tier exists and can be gold',
+                quote: "when the customer's tier is `gold`",
+              },
+            ]
+          : [];
+      return Promise.resolve({
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [
+                {
+                  id: 'tc-1',
+                  type: 'function',
+                  index: 0,
+                  function: { name: 'record_footprint', arguments: { items } },
+                },
+              ],
+            },
+          },
+        ],
+        usage: { input_tokens: 100, output_tokens: 40 },
+      });
+    }
+    return Promise.resolve({
+      choices: [
+        {
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [
+              {
+                id: 'tc-2',
+                type: 'function',
+                index: 0,
+                function: {
+                  name: 'record_collision',
+                  arguments: {
+                    verdict: 'conflict',
+                    direction: 'a_before_b',
+                    suggestedOrder: 'PAY-41 first',
+                    reason: 'PAY-41 removes tier that MOB-17 reads',
+                    quoteA: 'Replace the `tier` string in the Customer API response',
+                    quoteB: "when the customer's tier is `gold`",
+                    confidence: 'high',
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ],
+      usage: { input_tokens: 150, output_tokens: 55 },
+    });
+  }),
+}));
 
 const pay41: AnalyzerTicketInput = {
   issueId: '10041',
@@ -23,18 +112,18 @@ const mob17: AnalyzerTicketInput = {
   description: "Show a gold badge on the profile screen when the customer's tier is `gold`.",
 };
 
-describe('Analyzer contract and DemoAnalyzer', () => {
-  it('labels demo analyzer as not AI and extracts/classifies demo tickets', async () => {
+describe('Analyzer contract and ForgeLlmAnalyzer', () => {
+  it('uses Forge LLM (Claude) and extracts/classifies with entityType mapping', async () => {
     const analyzer = getAnalyzer();
-    expect(analyzer.isDemo).toBe(true);
-    expect(analyzer.label).toBe('Demo analyzer (not AI)');
+    expect(analyzer.isDemo).toBe(false);
+    expect(analyzer.label).toBe('Forge LLM (Claude)');
 
     const resA = await analyzer.extract(pay41, []);
     const resB = await analyzer.extract(mob17, ['customer.tier']);
 
-    expect(resA.entries.map((e) => [e.entity, e.operation])).toEqual([
-      ['customer.tier', 'remove'],
-      ['customer.plan_id', 'add'],
+    expect(resA.entries.map((e) => [e.entity, e.entityType, e.operation])).toEqual([
+      ['customer.tier', 'api', 'remove'],
+      ['customer.plan_id', 'api', 'add'],
     ]);
     expect(resB.entries.map((e) => [e.entity, e.operation])).toEqual([
       ['customer.tier', 'depend_on'],
@@ -47,7 +136,25 @@ describe('Analyzer contract and DemoAnalyzer', () => {
     expect(verdict.verdict).toBe('conflict');
     expect(verdict.direction).toBe('a_before_b');
     expect(verdict.confidence).toBe('high');
-    expect(verdict.usage.inputTokens).toBeGreaterThan(0);
+    expect(verdict.usage.inputTokens).toBe(150);
+  });
+
+  it('maps rate limit and timeout errors from @forge/llm to retryable AnalyzerError', async () => {
+    const rateLimited = new ForgeLlmAnalyzer(() =>
+      Promise.reject(new Error('HTTP 429 rate limit exceeded')),
+    );
+    await expect(rateLimited.extract(pay41, [])).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+      retryable: true,
+    });
+
+    const timedOut = new ForgeLlmAnalyzer(() =>
+      Promise.reject(new Error('Request timed out')),
+    );
+    await expect(timedOut.extract(pay41, [])).rejects.toMatchObject({
+      code: 'TIMEOUT',
+      retryable: true,
+    });
   });
 
   it('drops extract entries whose quotes do not appear in normalized ticket text', () => {

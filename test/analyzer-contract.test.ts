@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   COLLISION_DIRECTIONS,
   COLLISION_VERDICTS,
@@ -8,6 +8,77 @@ import {
   verifyQuoteInText,
 } from '../src/core/contracts';
 import { getAnalyzer } from '../src/llm/index';
+
+vi.mock('@forge/llm', () => ({
+  chat: vi.fn((prompt: { tools?: Array<{ function: { name: string } }>; messages: Array<{ content: string }> }) => {
+    const toolName = prompt.tools?.[0]?.function.name;
+    const userMsg = prompt.messages[1]?.content ?? '';
+    if (toolName === 'record_footprint') {
+      const items = userMsg.includes('Replace the `tier` string')
+        ? [
+            {
+              entity: 'customer.tier',
+              entityType: 'api',
+              operation: 'remove',
+              assumption: 'Consumers move to plan_id',
+              quote: 'Replace the `tier` string in the Customer API response',
+            },
+          ]
+        : [];
+      return Promise.resolve({
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [
+                {
+                  id: 'tc-1',
+                  type: 'function',
+                  index: 0,
+                  function: { name: 'record_footprint', arguments: { items } },
+                },
+              ],
+            },
+          },
+        ],
+        usage: { input_tokens: 50, output_tokens: 20 },
+      });
+    }
+    return Promise.resolve({
+      choices: [
+        {
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [
+              {
+                id: 'tc-2',
+                type: 'function',
+                index: 0,
+                function: {
+                  name: 'record_collision',
+                  arguments: {
+                    verdict: 'conflict',
+                    direction: 'a_before_b',
+                    suggestedOrder: 'PAY-41 first',
+                    reason: 'PAY-41 removes tier',
+                    quoteA: 'Replace the `tier` string in the Customer API response',
+                    quoteB: "when the customer's tier is `gold`",
+                    confidence: 'high',
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ],
+      usage: { input_tokens: 80, output_tokens: 30 },
+    });
+  }),
+}));
 
 describe('Analyzer contract suite against getAnalyzer()', () => {
   it('exposes valid version, label, and non-empty metadata', () => {

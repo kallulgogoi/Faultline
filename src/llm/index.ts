@@ -7,7 +7,7 @@ import {
   validateClassifyResult,
   validateExtractResult,
 } from '../core/contracts';
-import { DemoAnalyzer } from './fake';
+import { ForgeLlmAnalyzer } from './forge-llm';
 
 export function createValidatedAnalyzer(inner: Analyzer): Analyzer {
   return {
@@ -33,5 +33,5 @@ export function createValidatedAnalyzer(inner: Analyzer): Analyzer {
 }
 
 export function getAnalyzer(): Analyzer {
-  return createValidatedAnalyzer(new DemoAnalyzer());
+  return createValidatedAnalyzer(new ForgeLlmAnalyzer());
 }

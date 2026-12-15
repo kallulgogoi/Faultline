@@ -7,6 +7,31 @@ import { getAnalyzer } from '../src/llm/index';
 import { type JiraIssueSnapshot } from '../src/jira/jira-issue-reader';
 import { handleIssueTrigger } from '../src/triggers/jira-issue-events';
 
+vi.mock('@forge/llm', () => ({
+  chat: vi.fn(() =>
+    Promise.resolve({
+      choices: [
+        {
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [
+              {
+                id: 'tc-1',
+                type: 'function',
+                index: 0,
+                function: { name: 'record_footprint', arguments: { items: [] } },
+              },
+            ],
+          },
+        },
+      ],
+      usage: { input_tokens: 10, output_tokens: 5 },
+    }),
+  ),
+}));
+
 function createMockRepo(initialState: IssueStateRow | null = null): {
   repo: FaultlineRepository;
   queries: string[];

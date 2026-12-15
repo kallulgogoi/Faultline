@@ -13,6 +13,7 @@
     "@forge/api": "8.6.0",
     "@forge/bridge": "7.5.0",
     "@forge/events": "2.1.7",
+    "@forge/llm": "1.1.1",
     "@forge/react": "12.6.1",
     "@forge/resolver": "2.0.2",
     "@forge/sql": "4.0.12",

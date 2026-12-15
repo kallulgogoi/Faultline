@@ -11,7 +11,7 @@ Faultline is an Atlassian Forge app for Jira Cloud that detects potential collis
   - `analyze-issue`: Runs Stage 1 (footprint extraction), Stage 2 (deterministic entity candidate matching), Stage 3 (riskiest-pair classification with daily token budget & retries), and Stage 4 (exact-quote verification).
   - `scan-backlog`: Pages through open issues in enabled projects in batches of 20 (single running scan at a time).
 - **Pure Core (`src/core/`)**: ADF-to-text, entity normalization & aliases, SHA-256 content hashing, chapter 13.2 rule table, candidate ranking, pair ordering, and suggested execution lanes (`buildSuggestedLanes`) — zero Forge imports, unit-tested.
-- **AI Boundary (`src/llm/`)**: `Analyzer` contract with `DemoAnalyzer` (`"Demo analyzer (not AI)"`) for deterministic demo/testing without external LLM calls.
+- **AI Boundary (`src/llm/`)**: `ForgeLlmAnalyzer` using `@forge/llm` (`claude-haiku-5-5` for footprint extraction and `claude-sonnet-5-5` for collision classification) wrapped by strict schema and exact-quote validators.
 - **Database (`src/db/`)**: Forge SQL (`mysql` engine) with repeatable migrations, versioned footprint writes, one record per canonical ticket pair, and code-level cascade deletes.
 - **UI Kit (`src/frontend/`)**:
   - `jira:issueContext` side panel: all 5 states (Checking, Review, Clean, Needs detail, Not checked), evidence cards, and user-confirmed Link / Add Note (quotes omitted by default) / Dismiss actions.
@@ -45,7 +45,7 @@ forge install --site <your-site>.atlassian.net --product jira --environment deve
 ## Known Limits (MVP)
 
 - Reads ticket **summary** and **description** only (not comments, attachments, or linked repositories).
-- Currently ships with `DemoAnalyzer` (`"Demo analyzer (not AI)"`) at the AI boundary; swap in `@forge/llm` implementation in `src/llm/`.
+- Runs `@forge/llm` (`claude-haiku-5-5` + `claude-sonnet-5-5`) inside Forge; requires the `llm` module in `manifest.yml`.
 - Works within a single Jira Cloud site; `"No known collisions"` means no overlap was detected in checked fields, not a guarantee of safety.
 - Tested in English first; non-English quality with live LLMs is unverified.
 - Requires `read:jira-work`, `write:jira-work`, and `storage:app` scopes; Rovo features require a site with Rovo enabled.

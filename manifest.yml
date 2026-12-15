@@ -124,6 +124,10 @@ modules:
   sql:
     - key: faultline-sql
       engine: mysql
+  llm:
+    - key: faultline-llm
+      model:
+        - claude
 resources:
   - key: issue-context-ui
     path: src/frontend/ticket-side-panel.tsx
