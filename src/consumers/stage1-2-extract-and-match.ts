@@ -1,4 +1,5 @@
 import {
+  AnalyzerError,
   type Analyzer,
   type AnalyzerTicketInput,
   type FootprintEntry,
@@ -7,6 +8,7 @@ import { resolveEntityAlias } from '../core/entity-normalizer';
 import { computeContentHash } from '../core/content-hash';
 import {
   type CandidateMatch,
+  type RankedCandidatePair,
   rankCandidates,
 } from '../core/collision-rules-and-ranking';
 import {
@@ -27,6 +29,8 @@ export interface RankedCandidate extends CandidateMatch {
   readonly otherRow: CandidateFootprintRow;
 }
 
+export type ShortlistedCandidatePair = RankedCandidatePair<RankedCandidate>;
+
 export interface PipelineDeps {
   readonly repo: FaultlineRepository;
   readonly analyzer: Analyzer;
@@ -38,7 +42,7 @@ export interface PipelineDeps {
   readonly onCandidates?: (params: {
     selfTicket: AnalyzerTicketInput;
     selfHash: string;
-    candidates: readonly RankedCandidate[];
+    candidates: readonly ShortlistedCandidatePair[];
     hasMore: boolean;
   }) => Promise<void>;
 }
@@ -102,8 +106,18 @@ export async function processIssueJob(
   const contentHash = computeContentHash(issue.summary, issue.descriptionText);
   const textUnchanged =
     existing !== null && existing.content_hash === contentHash;
+  const retryFromStoredFootprints =
+    textUnchanged &&
+    existing !== null &&
+    ['checking', 'error', 'budget_exceeded'].includes(existing.analysis_status);
 
-  if (textUnchanged && !wasClosed) {
+  if (
+    textUnchanged &&
+    !wasClosed &&
+    !retryFromStoredFootprints &&
+    existing !== null &&
+    ['analyzed', 'insufficient_detail'].includes(existing.analysis_status)
+  ) {
     console.log(`faultline unchanged issueId=${issue.issueId}`);
     return { action: 'unchanged', candidateCount: 0, hasMoreCandidates: false };
   }
@@ -120,108 +134,164 @@ export async function processIssueJob(
   };
 
   let normalizedEntries: FootprintEntry[];
-  if (textUnchanged && wasClosed) {
-    await repo.updateIssueOpenState(issue.issueId, true, nowMs);
-    const currentRows = await repo.getCurrentFootprints(issue.issueId);
-    normalizedEntries = currentRows.map((row) => ({
-      entity: row.entity_key,
-      entityType: row.entity_type,
-      operation: row.operation,
-      assumption: row.assumption,
-      quote: row.quote,
-    }));
-  } else {
-    const [knownEntities, aliases] = await Promise.all([
-      repo.listKnownEntities(100),
-      repo.getAliases(),
-    ]);
-    const usageDate = todayUtcDate(nowMs);
-    const budget = deps.dailyBudget ?? getDailyTokenBudgetFromEnv();
-    await ensureDailyBudget(repo, usageDate, budget);
+  try {
+    if ((textUnchanged && wasClosed) || retryFromStoredFootprints) {
+      if (wasClosed) {
+        await repo.updateIssueOpenState(issue.issueId, true, nowMs);
+      }
+      const currentRows = await repo.getCurrentFootprints(issue.issueId);
+      normalizedEntries = currentRows.map((row) => ({
+        entity: row.entity_key,
+        entityType: row.entity_type,
+        operation: row.operation,
+        assumption: row.assumption,
+        quote: row.quote,
+      }));
+    } else {
+      const [knownEntities, aliases] = await Promise.all([
+        repo.listKnownEntities(100),
+        repo.getAliases(),
+      ]);
+      const usageDate = todayUtcDate(nowMs);
+      const budget = deps.dailyBudget ?? getDailyTokenBudgetFromEnv();
+      const estimatedExtractionTokens = Math.ceil(
+        (2500 + ticketInput.summary.length + ticketInput.description.length +
+          knownEntities.slice(0, 50).join(',').length) /
+          3,
+      ) + 1500;
+      await ensureDailyBudget(repo, usageDate, budget, estimatedExtractionTokens * 2);
 
-    const extracted = await withTransientRetry(() =>
-      analyzer.extract(ticketInput, knownEntities),
-    );
-    await repo.addDailyUsage(usageDate, extracted.usage);
+      let extractionAttempts = 0;
+      let extracted: Awaited<ReturnType<Analyzer['extract']>>;
+      try {
+        extracted = await withTransientRetry(() => {
+          extractionAttempts += 1;
+          return analyzer.extract(ticketInput, knownEntities);
+        });
+      } catch (err) {
+        if (extractionAttempts > 0) {
+          await repo.addDailyUsage(usageDate, {
+            inputTokens: extractionAttempts * estimatedExtractionTokens,
+            outputTokens: 0,
+          });
+        }
+        throw err;
+      }
+      await repo.addDailyUsage(usageDate, {
+        inputTokens: extracted.usage.inputTokens +
+          Math.max(0, extractionAttempts - 1) * estimatedExtractionTokens,
+        outputTokens: extracted.usage.outputTokens,
+      });
 
-    normalizedEntries = extracted.entries.map((entry) => ({
-      ...entry,
-      entity: resolveEntityAlias(entry.entity, aliases),
-    }));
+      normalizedEntries = extracted.entries.map((entry) => ({
+        ...entry,
+        entity: resolveEntityAlias(entry.entity, aliases),
+      }));
 
-    // Save footprint BEFORE candidate matching for timing safety (ch. 12.2).
-    await repo.saveFootprintVersioned({
-      issueId: issue.issueId,
-      issueKey: issue.issueKey,
-      projectKey: issue.projectKey,
-      summary: issue.summary,
-      descriptionText: issue.descriptionText,
-      contentHash,
-      isOpen: true,
-      analysisStatus:
-        normalizedEntries.length === 0 ? 'insufficient_detail' : 'analyzed',
-      entries: normalizedEntries,
-      nowMs,
-    });
-  }
-
-  const entityKeys = [...new Set(normalizedEntries.map((e) => e.entity))];
-  const rawCandidates = await repo.findCandidateFootprints({
-    excludeIssueId: issue.issueId,
-    entityKeys,
-    enabledProjects,
-  });
-
-  const selfByEntity = new Map<string, FootprintEntry[]>();
-  for (const entry of normalizedEntries) {
-    const list = selfByEntity.get(entry.entity) ?? [];
-    list.push(entry);
-    selfByEntity.set(entry.entity, list);
-  }
-
-  const matchList: RankedCandidate[] = [];
-  for (const otherRow of rawCandidates) {
-    const selfMatches = selfByEntity.get(otherRow.entity_key) ?? [];
-    for (const selfEntry of selfMatches) {
-      matchList.push({
-        otherIssueId: String(otherRow.issue_id),
-        sharedEntity: otherRow.entity_key,
-        opSelf: selfEntry.operation,
-        opOther: otherRow.operation,
-        selfEntry,
-        otherRow,
+      // Persist validated footprints before matching; keep status as checking until Stage 3/4 completes.
+      await repo.saveFootprintVersioned({
+        issueId: issue.issueId,
+        issueKey: issue.issueKey,
+        projectKey: issue.projectKey,
+        summary: issue.summary,
+        descriptionText: issue.descriptionText,
+        contentHash,
+        isOpen: true,
+        analysisStatus: normalizedEntries.length === 0 ? 'insufficient_detail' : 'checking',
+        entries: normalizedEntries,
+        nowMs,
       });
     }
-  }
 
-  const ranked = rankCandidates(matchList, deps.maxCandidates ?? 10);
-  if (deps.runStage34 !== false) {
-    await runStage34Classification({
-      repo,
-      analyzer,
-      selfTicket: ticketInput,
-      selfHash: contentHash,
-      candidates: ranked.selected,
-      usageDate: todayUtcDate(nowMs),
-      dailyBudget: deps.dailyBudget ?? getDailyTokenBudgetFromEnv(),
+    const entityKeys = [...new Set(normalizedEntries.map((e) => e.entity))];
+    const rawCandidates = await repo.findCandidateFootprints({
+      excludeIssueId: issue.issueId,
+      entityKeys,
+      enabledProjects,
+    });
+
+    const selfByEntity = new Map<string, FootprintEntry[]>();
+    for (const entry of normalizedEntries) {
+      const list = selfByEntity.get(entry.entity) ?? [];
+      list.push(entry);
+      selfByEntity.set(entry.entity, list);
+    }
+
+    const matchList: RankedCandidate[] = [];
+    for (const otherRow of rawCandidates) {
+      const selfMatches = selfByEntity.get(otherRow.entity_key) ?? [];
+      for (const selfEntry of selfMatches) {
+        matchList.push({
+          otherIssueId: String(otherRow.issue_id),
+          sharedEntity: otherRow.entity_key,
+          opSelf: selfEntry.operation,
+          opOther: otherRow.operation,
+          assumptionSelf: selfEntry.assumption,
+          assumptionOther: otherRow.assumption,
+          entityTypeSelf: selfEntry.entityType,
+          entityTypeOther: otherRow.entity_type,
+          selfEntry,
+          otherRow,
+        });
+      }
+    }
+
+    const ranked = rankCandidates(matchList, deps.maxCandidates ?? 10);
+    if (deps.runStage34 !== false) {
+      await runStage34Classification({
+        repo,
+        analyzer,
+        selfTicket: ticketInput,
+        selfHash: contentHash,
+        selfFootprints: normalizedEntries,
+        candidates: ranked.selected,
+        usageDate: todayUtcDate(nowMs),
+        dailyBudget: deps.dailyBudget ?? getDailyTokenBudgetFromEnv(),
+        nowMs,
+      });
+    }
+    if (deps.onCandidates) {
+      await deps.onCandidates({
+        selfTicket: ticketInput,
+        selfHash: contentHash,
+        candidates: ranked.selected,
+        hasMore: ranked.hasMore,
+      });
+    }
+
+    await repo.updateIssueStatus(
+      issue.issueId,
+      normalizedEntries.length === 0 ? 'insufficient_detail' : 'analyzed',
       nowMs,
-    });
-  }
-  if (deps.onCandidates) {
-    await deps.onCandidates({
-      selfTicket: ticketInput,
-      selfHash: contentHash,
-      candidates: ranked.selected,
-      hasMore: ranked.hasMore,
-    });
+    );
+
+    console.log(
+      `faultline analyzed issueId=${issue.issueId} candidates=${ranked.selected.length}`,
+    );
+    return {
+      action: 'analyzed',
+      candidateCount: ranked.selected.length,
+      hasMoreCandidates: ranked.hasMore,
+    };
+  } catch (err) {
+    const analysisStatus =
+      err instanceof AnalyzerError && err.code === 'BUDGET_EXCEEDED'
+        ? 'budget_exceeded'
+        : 'error';
+    try {
+      await repo.recordAnalysisFailure({
+        issueId: issue.issueId,
+        issueKey: issue.issueKey,
+        projectKey: issue.projectKey,
+        summary: issue.summary,
+        descriptionText: issue.descriptionText,
+        analysisStatus,
+        nowMs,
+      });
+    } catch (recordError) {
+      console.error('faultline failed to persist analysis failure status', recordError);
+    }
+    throw err;
   }
 
-  console.log(
-    `faultline analyzed issueId=${issue.issueId} candidates=${ranked.selected.length}`,
-  );
-  return {
-    action: 'analyzed',
-    candidateCount: ranked.selected.length,
-    hasMoreCandidates: ranked.hasMore,
-  };
 }

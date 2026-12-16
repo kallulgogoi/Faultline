@@ -3,6 +3,7 @@ import {
   type AnalyzerTicketInput,
   type ClassifyResult,
   type ClassifySide,
+  type SharedEntityMatch,
   type ExtractResult,
   validateClassifyResult,
   validateExtractResult,
@@ -24,10 +25,10 @@ export function createValidatedAnalyzer(inner: Analyzer): Analyzer {
     async classify(
       sideA: ClassifySide,
       sideB: ClassifySide,
-      sharedEntity: string,
+      sharedEntities: readonly SharedEntityMatch[],
     ): Promise<ClassifyResult> {
-      const raw = await inner.classify(sideA, sideB, sharedEntity);
-      return validateClassifyResult(raw, sideA, sideB);
+      const raw = await inner.classify(sideA, sideB, sharedEntities);
+      return validateClassifyResult(raw, sideA, sideB, sharedEntities);
     },
   };
 }

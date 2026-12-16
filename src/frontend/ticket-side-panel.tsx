@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from "react";
 import ForgeReconciler, {
   Box,
   Button,
@@ -18,14 +18,15 @@ import ForgeReconciler, {
   Text,
   TextArea,
   Textfield,
-} from '@forge/react';
-import { view } from '@forge/bridge';
-import { extractInputValue, invokeFn } from './forge-bridge-helpers';
-import { ExpandableText } from './expandable-text';
+} from "@forge/react";
+import { view } from "@forge/bridge";
+import { extractInputValue, invokeFn } from "./forge-bridge-helpers";
+import { ExpandableText } from "./expandable-text";
 
 interface CollisionCard {
   id: string;
   entityKey: string;
+  sharedEntities: string[];
   verdict: string;
   direction: string;
   firstKey: string;
@@ -44,7 +45,7 @@ interface CollisionCard {
 }
 
 interface IssueCollisionsResponse {
-  state: 'waiting' | 'collisions' | 'clean' | 'vague' | 'error';
+  state: "waiting" | "collisions" | "clean" | "vague" | "error";
   badgeLabel: string;
   message: string;
   isDemo: boolean;
@@ -60,47 +61,47 @@ interface IssueCollisionsResponse {
 
 function verdictAppearance(
   verdict: string,
-): 'removed' | 'moved' | 'inprogress' | 'default' {
+): "removed" | "moved" | "inprogress" | "default" {
   switch (verdict) {
-    case 'conflict':
-      return 'removed';
-    case 'ordering_dependency':
-      return 'moved';
-    case 'duplicate_work':
-      return 'inprogress';
+    case "conflict":
+      return "removed";
+    case "ordering_dependency":
+      return "moved";
+    case "duplicate_work":
+      return "inprogress";
     default:
-      return 'default';
+      return "default";
   }
 }
 
 function verdictLabel(verdict: string): string {
   switch (verdict) {
-    case 'conflict':
-      return 'Conflict';
-    case 'ordering_dependency':
-      return 'Ordering dependency';
-    case 'duplicate_work':
-      return 'Duplicate work';
+    case "conflict":
+      return "Conflict";
+    case "ordering_dependency":
+      return "Ordering dependency";
+    case "duplicate_work":
+      return "Duplicate work";
     default:
-      return 'Benign overlap';
+      return "Benign overlap";
   }
 }
 
-type RecommendedAction = 'dependency' | 'duplicate' | 'note' | 'dismiss';
+type RecommendedAction = "dependency" | "duplicate" | "note" | "dismiss";
 
 function getRecommendedAction(verdict: string): {
   action: RecommendedAction;
   label: string;
 } {
   switch (verdict) {
-    case 'ordering_dependency':
-      return { action: 'dependency', label: 'Suggested: Link dependency' };
-    case 'duplicate_work':
-      return { action: 'duplicate', label: 'Suggested: Link duplicate' };
-    case 'conflict':
-      return { action: 'note', label: 'Suggested: Add note & align' };
+    case "ordering_dependency":
+      return { action: "dependency", label: "Suggested: Link dependency" };
+    case "duplicate_work":
+      return { action: "duplicate", label: "Suggested: Link duplicate" };
+    case "conflict":
+      return { action: "note", label: "Suggested: Add note & align" };
     default:
-      return { action: 'dismiss', label: 'Suggested: Dismiss (harmless)' };
+      return { action: "dismiss", label: "Suggested: Dismiss (harmless)" };
   }
 }
 
@@ -116,7 +117,7 @@ function IssueContextApp(): React.ReactElement {
     reverseDirection: boolean;
   } | null>(null);
   const [dismissModal, setDismissModal] = useState<CollisionCard | null>(null);
-  const [dismissReason, setDismissReason] = useState('');
+  const [dismissReason, setDismissReason] = useState("");
   const [noteModal, setNoteModal] = useState<{
     card: CollisionCard;
     draft: string;
@@ -125,10 +126,10 @@ function IssueContextApp(): React.ReactElement {
 
   const load = useCallback(async () => {
     try {
-      const res = await invokeFn<IssueCollisionsResponse>('getIssueCollisions');
+      const res = await invokeFn<IssueCollisionsResponse>("getIssueCollisions");
       setData(res);
     } catch {
-      setActionMsg('Failed to load collision status.');
+      setActionMsg("Failed to load collision status.");
     } finally {
       setInitialLoading(false);
     }
@@ -147,10 +148,12 @@ function IssueContextApp(): React.ReactElement {
   }, [actionMsg]);
 
   const handleRescan = async () => {
-    setBusyAction('rescan');
+    setBusyAction("rescan");
     setActionMsg(null);
     try {
-      const res = await invokeFn<{ ok: boolean; message: string }>('rescanIssue');
+      const res = await invokeFn<{ ok: boolean; message: string }>(
+        "rescanIssue",
+      );
       setActionMsg(res.message);
       await load();
     } finally {
@@ -160,13 +163,16 @@ function IssueContextApp(): React.ReactElement {
 
   const confirmLink = async () => {
     if (!linkModal) return;
-    setBusyAction('link');
+    setBusyAction("link");
     try {
-      const res = await invokeFn<{ ok: boolean; message: string }>('linkIssues', {
-        collisionId: linkModal.card.id,
-        linkTypeName: linkModal.linkTypeName,
-        reverseDirection: linkModal.reverseDirection,
-      });
+      const res = await invokeFn<{ ok: boolean; message: string }>(
+        "linkIssues",
+        {
+          collisionId: linkModal.card.id,
+          linkTypeName: linkModal.linkTypeName,
+          reverseDirection: linkModal.reverseDirection,
+        },
+      );
       setActionMsg(res.message);
       setLinkModal(null);
       if (res.ok) {
@@ -184,10 +190,10 @@ function IssueContextApp(): React.ReactElement {
 
   const confirmDismiss = async () => {
     if (!dismissModal || !dismissReason.trim()) return;
-    setBusyAction('dismiss');
+    setBusyAction("dismiss");
     try {
       const res = await invokeFn<{ ok: boolean; message: string }>(
-        'dismissCollision',
+        "dismissCollision",
         {
           collisionId: dismissModal.id,
           reason: dismissReason.trim(),
@@ -195,7 +201,7 @@ function IssueContextApp(): React.ReactElement {
       );
       setActionMsg(res.message);
       setDismissModal(null);
-      setDismissReason('');
+      setDismissReason("");
       await load();
     } finally {
       setBusyAction(null);
@@ -209,7 +215,7 @@ function IssueContextApp(): React.ReactElement {
       const res = await invokeFn<
         | { ok: true; data: { draft: string; warning: string } }
         | { ok: false; message: string }
-      >('previewNote', { collisionId: card.id });
+      >("previewNote", { collisionId: card.id });
       if (res.ok) {
         setNoteModal({
           card,
@@ -226,9 +232,9 @@ function IssueContextApp(): React.ReactElement {
 
   const confirmPostNote = async () => {
     if (!noteModal || !noteModal.draft.trim()) return;
-    setBusyAction('note-post');
+    setBusyAction("note-post");
     try {
-      const res = await invokeFn<{ ok: boolean; message: string }>('postNote', {
+      const res = await invokeFn<{ ok: boolean; message: string }>("postNote", {
         collisionId: noteModal.card.id,
         noteText: noteModal.draft.trim(),
       });
@@ -273,11 +279,11 @@ function IssueContextApp(): React.ReactElement {
           <Inline space="space.100" alignBlock="center" shouldWrap>
             <Lozenge
               appearance={
-                data.state === 'collisions'
-                  ? 'removed'
-                  : data.state === 'vague'
-                    ? 'moved'
-                    : 'inprogress'
+                data.state === "collisions"
+                  ? "removed"
+                  : data.state === "vague"
+                    ? "moved"
+                    : "inprogress"
               }
             >
               {data.badgeLabel}
@@ -326,6 +332,15 @@ function IssueContextApp(): React.ReactElement {
                 )}
               </Inline>
 
+              {card.sharedEntities.length > 1 && (
+                <Text>
+                  <Strong>Other shared entities:</Strong>{" "}
+                  {card.sharedEntities
+                    .filter((entity) => entity !== card.entityKey)
+                    .join(", ")}
+                </Text>
+              )}
+
               <Box
                 padding="space.075"
                 backgroundColor="color.background.information"
@@ -343,9 +358,10 @@ function IssueContextApp(): React.ReactElement {
               <Text>
                 <Strong>{card.entityKey}</Strong> ({card.confidence} confidence)
               </Text>
-              {card.direction !== 'none' && (
+              {card.direction !== "none" && (
                 <Text>
-                  <Strong>Order:</Strong> {card.firstKey} blocks {card.secondKey}
+                  <Strong>Order:</Strong> {card.firstKey} blocks{" "}
+                  {card.secondKey}
                 </Text>
               )}
 
@@ -380,76 +396,42 @@ function IssueContextApp(): React.ReactElement {
               </Stack>
 
               <Inline space="space.075" shouldWrap>
-                {(() => {
-                  const linkedLower = card.linkedType?.toLowerCase() ?? '';
-                  const depLinked =
-                    linkedLower === data.linkTypes.dependency.toLowerCase();
-                  const dupLinked =
-                    linkedLower === data.linkTypes.duplicate.toLowerCase();
-                  const recommended = getRecommendedAction(card.verdict).action;
-                  return (
-                    <>
-                      <Button
-                        appearance={
-                          recommended === 'dependency' && !depLinked
-                            ? 'primary'
-                            : 'default'
-                        }
-                        isDisabled={isBusy || depLinked}
-                        onClick={() =>
-                          setLinkModal({
-                            card,
-                            linkTypeName: data.linkTypes.dependency,
-                            reverseDirection: false,
-                          })
-                        }
-                      >
-                        {depLinked ? 'Dependency linked' : 'Link dependency'}
-                      </Button>
-                      <Button
-                        appearance={
-                          recommended === 'duplicate' && !dupLinked
-                            ? 'primary'
-                            : 'default'
-                        }
-                        isDisabled={isBusy || dupLinked}
-                        onClick={() =>
-                          setLinkModal({
-                            card,
-                            linkTypeName: data.linkTypes.duplicate,
-                            reverseDirection: false,
-                          })
-                        }
-                      >
-                        {dupLinked ? 'Duplicate linked' : 'Link duplicate'}
-                      </Button>
-                      <LoadingButton
-                        appearance={
-                          recommended === 'note' && !card.notePosted
-                            ? 'primary'
-                            : 'default'
-                        }
-                        isLoading={busyAction === `note-preview-${card.id}`}
-                        isDisabled={
-                          card.notePosted ||
-                          (isBusy && busyAction !== `note-preview-${card.id}`)
-                        }
-                        onClick={() => void openNoteModal(card)}
-                      >
-                        {card.notePosted ? 'Note posted' : 'Add note'}
-                      </LoadingButton>
-                      <Button
-                        appearance={
-                          recommended === 'dismiss' ? 'primary' : 'subtle'
-                        }
-                        isDisabled={isBusy}
-                        onClick={() => setDismissModal(card)}
-                      >
-                        Dismiss
-                      </Button>
-                    </>
-                  );
-                })()}
+                <Button
+                  appearance="primary"
+                  isDisabled={busy}
+                  onClick={() =>
+                    setLinkModal({
+                      card,
+                      linkTypeName: data.linkTypes.dependency,
+                    })
+                  }
+                >
+                  Link dependency
+                </Button>
+                <Button
+                  isDisabled={busy}
+                  onClick={() =>
+                    setLinkModal({
+                      card,
+                      linkTypeName: data.linkTypes.duplicate,
+                    })
+                  }
+                >
+                  Link duplicate
+                </Button>
+                <Button
+                  isDisabled={busy}
+                  onClick={() => void openNoteModal(card)}
+                >
+                  Add note
+                </Button>
+                <Button
+                  appearance="subtle"
+                  isDisabled={busy}
+                  onClick={() => setDismissModal(card)}
+                >
+                  Dismiss
+                </Button>
               </Inline>
             </Stack>
           </Box>
@@ -457,8 +439,8 @@ function IssueContextApp(): React.ReactElement {
 
         <Inline>
           <LoadingButton
-            isLoading={busyAction === 'rescan'}
-            isDisabled={isBusy && busyAction !== 'rescan'}
+            isLoading={busyAction === "rescan"}
+            isDisabled={isBusy && busyAction !== "rescan"}
             onClick={() => void handleRescan()}
           >
             Re-check ticket
@@ -488,14 +470,14 @@ function IssueContextApp(): React.ReactElement {
                     <Text>
                       {isDep ? (
                         <>
-                          <Strong>{blocker}</Strong> will block{' '}
-                          <Strong>{blocked}</Strong> (link type:{' '}
+                          <Strong>{blocker}</Strong> will block{" "}
+                          <Strong>{blocked}</Strong> (link type:{" "}
                           {linkModal.linkTypeName}).
                         </>
                       ) : (
                         <>
-                          Create a <Strong>{linkModal.linkTypeName}</Strong>{' '}
-                          link between <Strong>{blocker}</Strong> and{' '}
+                          Create a <Strong>{linkModal.linkTypeName}</Strong>{" "}
+                          link between <Strong>{blocker}</Strong> and{" "}
                           <Strong>{blocked}</Strong>.
                         </>
                       )}
@@ -507,7 +489,7 @@ function IssueContextApp(): React.ReactElement {
                       <Inline>
                         <Button
                           appearance="subtle"
-                          isDisabled={busyAction === 'link'}
+                          isDisabled={busyAction === "link"}
                           onClick={() =>
                             setLinkModal({
                               ...linkModal,
@@ -526,14 +508,14 @@ function IssueContextApp(): React.ReactElement {
             <ModalFooter>
               <Button
                 appearance="subtle"
-                isDisabled={busyAction === 'link'}
+                isDisabled={busyAction === "link"}
                 onClick={() => setLinkModal(null)}
               >
                 Cancel
               </Button>
               <LoadingButton
                 appearance="primary"
-                isLoading={busyAction === 'link'}
+                isLoading={busyAction === "link"}
                 onClick={() => void confirmLink()}
               >
                 Confirm link
@@ -550,29 +532,32 @@ function IssueContextApp(): React.ReactElement {
             <ModalBody>
               <Stack space="space.100">
                 <Text>
-                  This hides the warning from the ticket sidebar until either{' '}
-                  {dismissModal.selfKey} or {dismissModal.otherKey} text changes.
-                  It remains visible in Project Overview under Dismissed.
+                  This hides the warning from the ticket sidebar until either{" "}
+                  {dismissModal.selfKey} or {dismissModal.otherKey} text
+                  changes. It remains visible in Project Overview under
+                  Dismissed.
                 </Text>
                 <Textfield
                   name="dismissReason"
                   placeholder="Reason for dismissing"
                   value={dismissReason}
-                  onChange={(e: unknown) => setDismissReason(extractInputValue(e))}
+                  onChange={(e: unknown) =>
+                    setDismissReason(extractInputValue(e))
+                  }
                 />
               </Stack>
             </ModalBody>
             <ModalFooter>
               <Button
                 appearance="subtle"
-                isDisabled={busyAction === 'dismiss'}
+                isDisabled={busyAction === "dismiss"}
                 onClick={() => setDismissModal(null)}
               >
                 Cancel
               </Button>
               <LoadingButton
                 appearance="primary"
-                isLoading={busyAction === 'dismiss'}
+                isLoading={busyAction === "dismiss"}
                 isDisabled={!dismissReason.trim()}
                 onClick={() => void confirmDismiss()}
               >
@@ -604,14 +589,14 @@ function IssueContextApp(): React.ReactElement {
             <ModalFooter>
               <Button
                 appearance="subtle"
-                isDisabled={busyAction === 'note-post'}
+                isDisabled={busyAction === "note-post"}
                 onClick={() => setNoteModal(null)}
               >
                 Cancel
               </Button>
               <LoadingButton
                 appearance="primary"
-                isLoading={busyAction === 'note-post'}
+                isLoading={busyAction === "note-post"}
                 isDisabled={!noteModal.draft.trim()}
                 onClick={() => void confirmPostNote()}
               >

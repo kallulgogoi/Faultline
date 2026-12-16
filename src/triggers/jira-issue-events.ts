@@ -30,7 +30,7 @@ export async function pushAnalyzeJobs(
   for (let i = 0; i < jobs.length; i += 50) {
     const batch = jobs.slice(i, i + 50).map((job) => ({
       body: job,
-      concurrency: { key: 'analyze-issue-ai', limit: 2 },
+      concurrency: { key: 'analyze-issue-ai', limit: 1 },
     }));
     await analyzeQueue.push(batch);
   }

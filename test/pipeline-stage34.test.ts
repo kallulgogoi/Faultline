@@ -1,15 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Result } from '@forge/sql';
 import { AnalyzerError, type Analyzer } from '../src/core/contracts';
-import { runStage34Classification } from '../src/consumers/stage3-4-classify-and-verify';
+import { ensureDailyBudget, runStage34Classification } from '../src/consumers/stage3-4-classify-and-verify';
 import {
   type CollisionRow,
+  type FootprintRow,
   FaultlineRepository,
   type SqlExecutor,
   type UsageDailyRow,
 } from '../src/db/faultline-repository';
 import { getAnalyzer } from '../src/llm/index';
-import { type RankedCandidate } from '../src/consumers/stage1-2-extract-and-match';
+import { type RankedCandidate, type ShortlistedCandidatePair } from '../src/consumers/stage1-2-extract-and-match';
 
 vi.mock('@forge/llm', () => ({
   chat: vi.fn(() =>
@@ -28,9 +29,10 @@ vi.mock('@forge/llm', () => ({
                 function: {
                   name: 'record_collision',
                   arguments: {
-                    verdict: 'conflict',
-                    direction: 'b_before_a',
-                    suggestedOrder: 'PAY-41 first',
+                    primaryEntity: 'customer.tier',
+                    verdict: 'ordering_dependency',
+                    direction: 'a_before_b',
+                    suggestedOrder: 'MOB-17 first, then PAY-41',
                     reason: 'PAY-41 removes tier',
                     quoteA: "when the customer's tier is `gold`",
                     quoteB: 'Replace the `tier` string in the Customer API response',
@@ -50,6 +52,7 @@ vi.mock('@forge/llm', () => ({
 function createStage34MockRepo(opts: {
   existingCollision?: CollisionRow | null;
   usageRow?: UsageDailyRow | null;
+  otherFootprints?: FootprintRow[];
 }): { repo: FaultlineRepository; upserts: unknown[][] } {
   const upserts: unknown[][] = [];
   const db: SqlExecutor = {
@@ -68,6 +71,9 @@ function createStage34MockRepo(opts: {
                   rows: opts.usageRow ? [opts.usageRow] : [],
                 } as Result<T>);
               }
+              if (query.includes('FROM footprint f')) {
+                return Promise.resolve({ rows: opts.otherFootprints ?? [] } as Result<T>);
+              }
               if (query.includes('INSERT INTO collision')) {
                 upserts.push(args);
               }
@@ -85,7 +91,7 @@ const selfTicket = {
   issueId: '10041',
   issueKey: 'PAY-41',
   summary: 'Move Customer API to plan IDs',
-  description: 'Replace the `tier` string in the Customer API response with a numeric `plan_id`.',
+  description: 'Replace the `tier` string in the Customer API response with a numeric `plan_id`. Also expose the currency code.',
 };
 
 const mobCandidate: RankedCandidate = {
@@ -112,7 +118,7 @@ const mobCandidate: RankedCandidate = {
     issue_key: 'MOB-17',
     project_key: 'MOB',
     summary: 'Gold badge on profile',
-    description_text: "Show a gold badge on the profile screen when the customer's tier is `gold`.",
+    description_text: "Show a gold badge on the profile screen when the customer's tier is `gold`. The client also reads the numeric `plan_id` and reads the locale.",
     content_hash: 'hash-mob',
   },
 };
@@ -122,11 +128,48 @@ const mobSecondaryCandidate: RankedCandidate = {
   sharedEntity: 'customer.plan_id',
   opSelf: 'add',
   opOther: 'depend_on',
+  selfEntry: {
+    ...mobCandidate.selfEntry,
+    entity: 'customer.plan_id',
+    operation: 'add',
+    assumption: 'The numeric plan_id is introduced',
+    quote: 'with a numeric `plan_id`',
+  },
+  otherRow: {
+    ...mobCandidate.otherRow,
+    entity_key: 'customer.plan_id',
+    operation: 'depend_on',
+    assumption: 'plan_id is available to the client',
+    quote: 'The client also reads the numeric `plan_id`',
+    description_text: "Show a gold badge on the profile screen when the customer's tier is `gold`. The client also reads the numeric `plan_id` and reads the locale.",
+  },
 };
 
+const mobPair: ShortlistedCandidatePair = {
+  otherIssueId: '10017',
+  matches: [mobCandidate, mobSecondaryCandidate],
+  riskScore: 100,
+};
+
+describe('daily token budget', () => {
+  it('checks the estimated next call even when no usage row exists yet', async () => {
+    const { repo } = createStage34MockRepo({});
+    await expect(ensureDailyBudget(repo, '2026-12-15', 100, 101)).rejects.toMatchObject({
+      code: 'BUDGET_EXCEEDED',
+      retryable: false,
+    });
+  });
+});
+
 describe('stages 3 and 4 classification', () => {
-  it('calls classify once per pair using the riskiest shared entity', async () => {
-    const { repo, upserts } = createStage34MockRepo({});
+  it('classifies each shortlisted pair once using its highest-risk relationship during Phase 1', async () => {
+    const { repo, upserts } = createStage34MockRepo({
+      otherFootprints: [
+        { id: 'f-tier', issue_id: 10017, version: 1, entity_key: 'customer.tier', entity_type: 'api', operation: 'depend_on', assumption: 'tier exists', quote: "when the customer's tier is `gold`" },
+        { id: 'f-plan', issue_id: 10017, version: 1, entity_key: 'customer.plan_id', entity_type: 'api', operation: 'depend_on', assumption: 'plan_id exists', quote: 'The client also reads the numeric `plan_id`' },
+        { id: 'f-locale', issue_id: 10017, version: 1, entity_key: 'customer.locale', entity_type: 'config', operation: 'depend_on', assumption: 'locale is available', quote: 'reads the locale' },
+      ],
+    });
     const analyzer = getAnalyzer();
     const classifySpy = vi.spyOn(analyzer, 'classify');
 
@@ -135,14 +178,37 @@ describe('stages 3 and 4 classification', () => {
       analyzer,
       selfTicket,
       selfHash: 'hash-pay',
-      candidates: [mobCandidate, mobSecondaryCandidate],
+      selfFootprints: [
+        mobCandidate.selfEntry,
+        mobSecondaryCandidate.selfEntry,
+        { entity: 'customer.currency', entityType: 'api', operation: 'add', assumption: 'currency code is exposed', quote: 'expose the currency code' },
+      ],
+      candidates: [mobPair],
       usageDate: '2026-12-13',
       dailyBudget: 10_000,
     });
 
     expect(res).toEqual({ classified: 1, skipped: 0 });
     expect(classifySpy).toHaveBeenCalledTimes(1);
-    expect(classifySpy.mock.calls[0]?.[2]).toBe('customer.tier');
+    expect(classifySpy.mock.calls[0]?.[0].issueKey).toBe('MOB-17');
+    expect(classifySpy.mock.calls[0]?.[1].issueKey).toBe('PAY-41');
+    expect(classifySpy.mock.calls[0]?.[0].footprints.map((item) => item.entity)).toEqual([
+      'customer.tier',
+      'customer.plan_id',
+      'customer.locale',
+    ]);
+    expect(classifySpy.mock.calls[0]?.[1].footprints.map((item) => item.entity)).toEqual([
+      'customer.tier',
+      'customer.plan_id',
+      'customer.currency',
+    ]);
+    expect(classifySpy.mock.calls[0]?.[2]).toHaveLength(2);
+    expect(classifySpy.mock.calls[0]?.[2].map((item) => item.entity)).toEqual([
+      'customer.tier',
+      'customer.plan_id',
+    ]);
+    expect(classifySpy.mock.calls[0]?.[2][0]?.footprintA.operation).toBe('depend_on');
+    expect(classifySpy.mock.calls[0]?.[2][0]?.footprintB.operation).toBe('remove');
     expect(upserts).toHaveLength(1);
     expect(upserts[0]?.[1]).toBe(10017);
     expect(upserts[0]?.[2]).toBe(10041);
@@ -158,9 +224,9 @@ describe('stages 3 and 4 classification', () => {
         issue_a: 10017,
         issue_b: 10041,
         entity_key: 'customer.tier',
-        verdict: 'conflict',
-        direction: 'b_before_a',
-        suggested_order: 'PAY-41 first',
+        verdict: 'ordering_dependency',
+        direction: 'a_before_b',
+        suggested_order: 'MOB-17 first, then PAY-41',
         reason: 'r',
         confidence: 'high',
         quote_a: "when the customer's tier is `gold`",
@@ -177,7 +243,7 @@ describe('stages 3 and 4 classification', () => {
       analyzer,
       selfTicket,
       selfHash: 'hash-pay',
-      candidates: [mobCandidate],
+      candidates: [mobPair],
       usageDate: '2026-12-13',
       dailyBudget: 10_000,
     });
@@ -189,7 +255,7 @@ describe('stages 3 and 4 classification', () => {
       analyzer,
       selfTicket,
       selfHash: 'hash-pay-v2',
-      candidates: [mobCandidate],
+      candidates: [mobPair],
       usageDate: '2026-12-13',
       dailyBudget: 10_000,
     });
@@ -222,7 +288,7 @@ describe('stages 3 and 4 classification', () => {
       analyzer: flakyAnalyzer,
       selfTicket,
       selfHash: 'hash-pay',
-      candidates: [mobCandidate],
+      candidates: [mobPair],
       usageDate: '2026-12-13',
       dailyBudget: 10_000,
     });
@@ -243,7 +309,7 @@ describe('stages 3 and 4 classification', () => {
         analyzer: base,
         selfTicket,
         selfHash: 'hash-pay',
-        candidates: [mobCandidate],
+        candidates: [mobPair],
         usageDate: '2026-12-13',
         dailyBudget: 10_000,
       }),

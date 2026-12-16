@@ -6,6 +6,8 @@ import {
   scoutGetCollisions,
   scoutGetFootprint,
   scoutPlanLanes,
+  scoutExplainConflict,
+  scoutGetProjectRisks,
 } from '../src/actions/rovo-scout-actions';
 import { FaultlineRepository, type SqlExecutor } from '../src/db/faultline-repository';
 import { type JiraRequester } from '../src/jira/jira-permission-guard';
@@ -43,13 +45,14 @@ function makeScoutRepo(): FaultlineRepository {
                       issue_a: 10017,
                       issue_b: 10041,
                       entity_key: 'customer.tier',
-                      verdict: 'conflict',
-                      direction: 'b_before_a',
-                      suggested_order: 'PAY-41 first',
+                      verdict: 'ordering_dependency',
+                      direction: 'a_before_b',
+                      suggested_order: 'MOB-17 first, then PAY-41',
                       reason: 'PAY-41 removes tier',
                       confidence: 'high',
                       quote_a: 'qA',
                       quote_b: 'qB',
+                      shared_entities_json: JSON.stringify([{ entity: 'customer.tier' }, { entity: 'customer.plan_id' }]),
                       hash_a: 'h1',
                       hash_b: 'h2',
                       state: 'active',
@@ -111,6 +114,69 @@ describe('Scout Rovo actions and permissions', () => {
     expect(res.collisions).toEqual([]);
   });
 
+
+  it('explains a stored collision only when both tickets are visible', async () => {
+    const repo = makeScoutRepo();
+    const allowAll: JiraRequester = () =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ issues: [{ id: '10017' }, { id: '10041' }] }),
+      });
+    const explanation = (await scoutExplainConflict(
+      { collisionId: 'col-1' },
+      { repo, requestAsUser: allowAll },
+    )) as { found: boolean; sharedEntities: string[]; evidence: { ticketA: string } };
+    expect(explanation.found).toBe(true);
+    expect(explanation.sharedEntities).toEqual(['customer.tier', 'customer.plan_id']);
+    expect(explanation.evidence.ticketA).toBe('qA');
+
+    const onlyOneVisible: JiraRequester = () =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ issues: [{ id: '10017' }] }),
+      });
+    const hidden = (await scoutExplainConflict(
+      { collisionId: 'col-1' },
+      { repo, requestAsUser: onlyOneVisible },
+    )) as { found: boolean };
+    expect(hidden.found).toBe(false);
+  });
+
+  it('summarizes project risks using only collisions visible to the current user', async () => {
+    const repo = makeScoutRepo();
+    const allowAll: JiraRequester = () =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ issues: [{ id: '10017' }, { id: '10041' }] }),
+      });
+    const risks = (await scoutGetProjectRisks(
+      { projectKey: 'MOB' },
+      { repo, requestAsUser: allowAll },
+    )) as {
+      totalCollisions: number;
+      counts: { ordering_dependency: number };
+      highestPriority: Array<{ ticketA: string; ticketB: string }>;
+    };
+    expect(risks.totalCollisions).toBe(1);
+    expect(risks.counts.ordering_dependency).toBe(1);
+    expect(risks.highestPriority[0]?.ticketA).toBe('MOB-17');
+
+    const onlyOneVisible: JiraRequester = () =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ issues: [{ id: '10017' }] }),
+      });
+    const filtered = (await scoutGetProjectRisks(
+      { projectKey: 'MOB' },
+      { repo, requestAsUser: onlyOneVisible },
+    )) as { totalCollisions: number };
+    expect(filtered.totalCollisions).toBe(0);
+  });
+
   it('returns footprint, collisions, lanes, draft note, and queues check when permitted', async () => {
     const repo = makeScoutRepo();
     const allowAll: JiraRequester = () =>
@@ -130,8 +196,9 @@ describe('Scout Rovo actions and permissions', () => {
     const cols = (await scoutGetCollisions(
       { issueKey: 'MOB-17' },
       { repo, requestAsUser: allowAll },
-    )) as { collisions: Array<{ otherTicket: string }> };
+    )) as { collisions: Array<{ otherTicket: string; sharedEntities: string[] }> };
     expect(cols.collisions[0]?.otherTicket).toBe('PAY-41');
+    expect(cols.collisions[0]?.sharedEntities).toEqual(['customer.tier', 'customer.plan_id']);
 
     const fp = (await scoutGetFootprint(
       { issueKey: 'MOB-17' },

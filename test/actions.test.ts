@@ -21,9 +21,9 @@ function makeCollisionRow(
     issue_a: 10017,
     issue_b: 10041,
     entity_key: 'customer.tier',
-    verdict: 'conflict',
-    direction: 'b_before_a',
-    suggested_order: 'PAY-41 first',
+    verdict: 'ordering_dependency',
+    direction: 'a_before_b',
+    suggested_order: 'MOB-17 first, then PAY-41',
     reason: 'PAY-41 removes tier that MOB-17 reads',
     confidence: 'high',
     quote_a: "when the customer's tier is `gold`",
@@ -100,7 +100,7 @@ describe('Jira actions: link, dismiss, note preview & post', () => {
             Promise.resolve({
               fields: {
                 issuelinks: [
-                  { type: { name: 'Blocks' }, outwardIssue: { key: 'MOB-17' } },
+                  { type: { name: 'Blocks' }, outwardIssue: { key: 'PAY-41' } },
                 ],
               },
             }),
@@ -117,6 +117,38 @@ describe('Jira actions: link, dismiss, note preview & post', () => {
     });
     expect(res.ok).toBe(true);
     expect(res.alreadyLinked).toBe(true);
+  });
+
+  it('does not create directional links for conflicts or use dependency links for duplicate work', async () => {
+    const conflictRepo = makeRepo(makeCollisionRow({ verdict: 'conflict', direction: 'none' }));
+    const allowVisibilityOnly: JiraRequester = (url) => {
+      if (url.value.includes('/search/jql')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ issues: [{ id: '10017' }, { id: '10041' }] }),
+        });
+      }
+      throw new Error('A conflict must not reach Jira link creation or permission checks.');
+    };
+    const conflictResult = await linkCollisionIssues({
+      repo: conflictRepo.repo,
+      collisionId: 'col-1',
+      linkTypeName: 'Blocks',
+      requestAsUser: allowVisibilityOnly,
+    });
+    expect(conflictResult.ok).toBe(false);
+    expect(conflictResult.message).toContain('safe Jira link direction');
+
+    const duplicateRepo = makeRepo(makeCollisionRow({ verdict: 'duplicate_work', direction: 'none' }));
+    const duplicateResult = await linkCollisionIssues({
+      repo: duplicateRepo.repo,
+      collisionId: 'col-1',
+      linkTypeName: 'Blocks',
+      requestAsUser: allowVisibilityOnly,
+    });
+    expect(duplicateResult.ok).toBe(false);
+    expect(duplicateResult.message).toContain('configured duplicate link type');
   });
 
   it('blocks link and note when permission is missing or ticket changed', async () => {

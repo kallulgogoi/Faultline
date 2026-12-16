@@ -151,6 +151,58 @@ describe('stages 1 and 2 pipeline edge cases', () => {
     expect(extractSpy).not.toHaveBeenCalled();
   });
 
+  it('retries Stage 3/4 from stored footprints after a prior classification failure', async () => {
+    const hash = computeContentHash(pay41Snapshot.summary, pay41Snapshot.descriptionText);
+    const existingState: IssueStateRow = {
+      issue_id: 10041,
+      issue_key: 'PAY-41',
+      project_key: 'PAY',
+      summary: pay41Snapshot.summary,
+      description_text: pay41Snapshot.descriptionText,
+      content_hash: hash,
+      footprint_version: 1,
+      analysis_status: 'error',
+      is_open: 1,
+      updated_at: 1,
+    };
+    const updateStatus = vi.fn(() => Promise.resolve());
+    const getCurrentFootprints = vi.fn(() => Promise.resolve([
+      {
+        id: 'fp-1',
+        issue_id: 10041,
+        version: 1,
+        entity_key: 'customer.tier',
+        entity_type: 'api' as const,
+        operation: 'remove' as const,
+        assumption: 'Consumers migrate to plan_id',
+        quote: 'Replace the `tier` string in the Customer API response',
+      },
+    ]));
+    const repo = {
+      getIssueState: () => Promise.resolve(existingState),
+      getCurrentFootprints,
+      findCandidateFootprints: () => Promise.resolve([]),
+      updateIssueStatus: updateStatus,
+    } as unknown as FaultlineRepository;
+    const analyzer = getAnalyzer();
+    const extractSpy = vi.spyOn(analyzer, 'extract');
+
+    const outcome = await processIssueJob(
+      { kind: 'upsert', issueId: '10041', eventType: 'avi:jira:updated:issue' },
+      {
+        repo,
+        analyzer,
+        fetchIssue: () => Promise.resolve(pay41Snapshot),
+        getEnabledProjects: () => ['PAY'],
+      },
+    );
+
+    expect(outcome.action).toBe('analyzed');
+    expect(getCurrentFootprints).toHaveBeenCalledTimes(1);
+    expect(extractSpy).not.toHaveBeenCalled();
+    expect(updateStatus).toHaveBeenCalledWith('10041', 'analyzed', expect.any(Number));
+  });
+
   it('handles closed and reopened tickets without re-extracting unchanged reopened text', async () => {
     const hash = computeContentHash(pay41Snapshot.summary, pay41Snapshot.descriptionText);
     const { repo, queries } = createMockRepo({

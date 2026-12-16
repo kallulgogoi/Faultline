@@ -16,160 +16,233 @@ export interface LaneStep {
 export interface SuggestedLanesResult {
   readonly steps: readonly LaneStep[];
   readonly duplicateGroups: readonly (readonly string[])[];
+  readonly blockedPairs: readonly LaneEdge[];
+  readonly blockedTickets: readonly string[];
   readonly cycles: readonly string[];
   readonly unconnected: readonly string[];
   readonly note: string;
 }
 
+function findCycleNodes(
+  tickets: readonly string[],
+  directedOut: ReadonlyMap<string, ReadonlySet<string>>,
+): Set<string> {
+  let nextIndex = 0;
+  const indexByTicket = new Map<string, number>();
+  const lowLinkByTicket = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  const cycleNodes = new Set<string>();
+
+  const connect = (ticket: string): void => {
+    indexByTicket.set(ticket, nextIndex);
+    lowLinkByTicket.set(ticket, nextIndex);
+    nextIndex += 1;
+    stack.push(ticket);
+    onStack.add(ticket);
+
+    for (const next of directedOut.get(ticket) ?? []) {
+      if (!indexByTicket.has(next)) {
+        connect(next);
+        lowLinkByTicket.set(
+          ticket,
+          Math.min(lowLinkByTicket.get(ticket)!, lowLinkByTicket.get(next)!),
+        );
+      } else if (onStack.has(next)) {
+        lowLinkByTicket.set(
+          ticket,
+          Math.min(lowLinkByTicket.get(ticket)!, indexByTicket.get(next)!),
+        );
+      }
+    }
+
+    if (lowLinkByTicket.get(ticket) === indexByTicket.get(ticket)) {
+      const component: string[] = [];
+      let member: string | undefined;
+      do {
+        member = stack.pop();
+        if (member !== undefined) {
+          onStack.delete(member);
+          component.push(member);
+        }
+      } while (member !== undefined && member !== ticket);
+      if (component.length > 1) {
+        for (const item of component) cycleNodes.add(item);
+      }
+    }
+  };
+
+  for (const ticket of tickets) {
+    if (!indexByTicket.has(ticket)) connect(ticket);
+  }
+  return cycleNodes;
+}
+
 /**
- * Builds deterministic suggested execution lanes from non-benign collisions.
- * Implements chapter 14.2: directed edges order earlier -> later, connected nodes
- * never share a step, duplicates are grouped, and cycles are flagged for humans.
+ * Builds deterministic execution lanes from stored collision results.
+ * Ordering dependencies become directed edges. Unresolved conflicts and
+ * duplicate-work groups are surfaced for human resolution, not scheduled as
+ * if a safe execution order had been established.
  */
 export function buildSuggestedLanes(
   ticketKeys: readonly string[],
   edges: readonly LaneEdge[],
 ): SuggestedLanesResult {
-  const uniqueTickets = [...new Set(ticketKeys.map((k) => k.trim()).filter(Boolean))];
+  const uniqueTickets = [...new Set(ticketKeys.map((key) => key.trim()).filter(Boolean))];
   const ticketSet = new Set(uniqueTickets);
-
-  const nonBenign = edges.filter(
-    (e) =>
-      e.verdict !== 'benign_overlap' &&
-      ticketSet.has(e.issueA) &&
-      ticketSet.has(e.issueB) &&
-      e.issueA !== e.issueB,
+  const relevant = edges.filter(
+    (edge) =>
+      edge.verdict !== 'benign_overlap' &&
+      ticketSet.has(edge.issueA) &&
+      ticketSet.has(edge.issueB) &&
+      edge.issueA !== edge.issueB,
   );
 
-  // 1. Group duplicate_work pairs via union-find.
+  // Duplicate-work pairs are grouped for consolidation, not scheduled twice.
   const parent = new Map<string, string>();
-  for (const t of uniqueTickets) parent.set(t, t);
-  const find = (x: string): string => {
-    let cur = x;
-    while (parent.get(cur) !== cur) {
-      cur = parent.get(cur) ?? cur;
+  for (const ticket of uniqueTickets) parent.set(ticket, ticket);
+  const find = (ticket: string): string => {
+    let current = ticket;
+    while (parent.get(current) !== current) {
+      current = parent.get(current) ?? current;
     }
-    return cur;
+    return current;
   };
-  const union = (a: string, b: string) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) {
-      parent.set(rb, ra);
-    }
+  const union = (left: string, right: string) => {
+    const leftRoot = find(left);
+    const rightRoot = find(right);
+    if (leftRoot !== rightRoot) parent.set(rightRoot, leftRoot);
   };
+  for (const edge of relevant) {
+    if (edge.verdict === 'duplicate_work') union(edge.issueA, edge.issueB);
+  }
+  const duplicateBuckets = new Map<string, string[]>();
+  for (const ticket of uniqueTickets) {
+    const root = find(ticket);
+    const group = duplicateBuckets.get(root) ?? [];
+    group.push(ticket);
+    duplicateBuckets.set(root, group);
+  }
+  const duplicateGroups = [...duplicateBuckets.values()].filter((group) => group.length > 1);
 
-  for (const e of nonBenign) {
-    if (e.verdict === 'duplicate_work') {
-      union(e.issueA, e.issueB);
-    }
+  // A conflict cannot be resolved by sequencing alone. Keep it out of the lanes.
+  const blockedPairs = relevant.filter(
+    (edge) => edge.verdict === 'conflict' ||
+      (edge.verdict === 'ordering_dependency' && edge.direction === 'none'),
+  );
+  const blockedTicketSet = new Set<string>();
+  for (const edge of blockedPairs) {
+    blockedTicketSet.add(edge.issueA);
+    blockedTicketSet.add(edge.issueB);
+  }
+  for (const group of duplicateGroups) {
+    for (const ticket of group) blockedTicketSet.add(ticket);
   }
 
-  const dupBuckets = new Map<string, string[]>();
-  for (const t of uniqueTickets) {
-    const root = find(t);
-    const list = dupBuckets.get(root) ?? [];
-    list.push(t);
-    dupBuckets.set(root, list);
+  const allOrderingEdges = relevant.filter(
+    (edge) => edge.verdict === 'ordering_dependency' && edge.direction !== 'none',
+  );
+  // If a prerequisite is blocked, its dependent ticket must also stay out of the lanes.
+  let propagated = true;
+  while (propagated) {
+    propagated = false;
+    for (const edge of allOrderingEdges) {
+      const prerequisite = edge.direction === 'a_before_b' ? edge.issueA : edge.issueB;
+      const dependent = edge.direction === 'a_before_b' ? edge.issueB : edge.issueA;
+      if (blockedTicketSet.has(prerequisite) && !blockedTicketSet.has(dependent)) {
+        blockedTicketSet.add(dependent);
+        propagated = true;
+      }
+    }
   }
-  const duplicateGroups = [...dupBuckets.values()].filter((g) => g.length > 1);
-
-  // 2. Build directed and undirected adjacency among connected tickets.
+  const orderingEdges = allOrderingEdges.filter(
+    (edge) => !blockedTicketSet.has(edge.issueA) && !blockedTicketSet.has(edge.issueB),
+  );
   const connectedSet = new Set<string>();
   const directedOut = new Map<string, Set<string>>();
   const inDegree = new Map<string, number>();
-  const conflictAdj = new Map<string, Set<string>>();
-
-  for (const t of uniqueTickets) {
-    directedOut.set(t, new Set());
-    inDegree.set(t, 0);
-    conflictAdj.set(t, new Set());
+  const adjacency = new Map<string, Set<string>>();
+  for (const ticket of uniqueTickets) {
+    directedOut.set(ticket, new Set());
+    inDegree.set(ticket, 0);
+    adjacency.set(ticket, new Set());
   }
 
-  for (const e of nonBenign) {
-    connectedSet.add(e.issueA);
-    connectedSet.add(e.issueB);
-    conflictAdj.get(e.issueA)?.add(e.issueB);
-    conflictAdj.get(e.issueB)?.add(e.issueA);
+  for (const edge of orderingEdges) {
+    connectedSet.add(edge.issueA);
+    connectedSet.add(edge.issueB);
+    adjacency.get(edge.issueA)?.add(edge.issueB);
+    adjacency.get(edge.issueB)?.add(edge.issueA);
 
-    if (e.direction === 'a_before_b') {
-      const out = directedOut.get(e.issueA);
-      if (out && !out.has(e.issueB)) {
-        out.add(e.issueB);
-        inDegree.set(e.issueB, (inDegree.get(e.issueB) ?? 0) + 1);
-      }
-    } else if (e.direction === 'b_before_a') {
-      const out = directedOut.get(e.issueB);
-      if (out && !out.has(e.issueA)) {
-        out.add(e.issueA);
-        inDegree.set(e.issueA, (inDegree.get(e.issueA) ?? 0) + 1);
-      }
+    const from = edge.direction === 'a_before_b' ? edge.issueA : edge.issueB;
+    const to = edge.direction === 'a_before_b' ? edge.issueB : edge.issueA;
+    const outgoing = directedOut.get(from);
+    if (outgoing && !outgoing.has(to)) {
+      outgoing.add(to);
+      inDegree.set(to, (inDegree.get(to) ?? 0) + 1);
     }
   }
 
-  const unconnected = uniqueTickets.filter((t) => !connectedSet.has(t));
-  const connected = uniqueTickets.filter((t) => connectedSet.has(t));
+  const unconnected = uniqueTickets.filter(
+    (ticket) => !connectedSet.has(ticket) && !blockedTicketSet.has(ticket),
+  );
+  const connected = uniqueTickets.filter((ticket) => connectedSet.has(ticket));
 
-  // 3. Kahn's topological layering for directed edges, keeping connected nodes apart.
+  // Kahn's topological layering. Connected tickets cannot share a step.
   const stepOf = new Map<string, number>();
-  const queue: string[] = connected.filter((t) => (inDegree.get(t) ?? 0) === 0);
+  const queue = connected.filter((ticket) => (inDegree.get(ticket) ?? 0) === 0);
   const visited = new Set<string>();
-
   while (queue.length > 0) {
     const current = queue.shift()!;
     visited.add(current);
-
-    let minStep = stepOf.get(current) ?? 1;
-    // Ensure current does not share a step with any already-placed neighbor.
-    const neighbors = conflictAdj.get(current) ?? new Set<string>();
-    const usedByNeighbors = new Set<number>();
-    for (const nb of neighbors) {
-      const nbStep = stepOf.get(nb);
-      if (nbStep !== undefined) {
-        usedByNeighbors.add(nbStep);
-      }
+    let step = stepOf.get(current) ?? 1;
+    const usedNeighborSteps = new Set<number>();
+    for (const neighbor of adjacency.get(current) ?? []) {
+      const neighborStep = stepOf.get(neighbor);
+      if (neighborStep !== undefined) usedNeighborSteps.add(neighborStep);
     }
-    while (usedByNeighbors.has(minStep)) {
-      minStep += 1;
-    }
-    stepOf.set(current, minStep);
+    while (usedNeighborSteps.has(step)) step += 1;
+    stepOf.set(current, step);
 
     for (const next of directedOut.get(current) ?? []) {
-      const existingNextStep = stepOf.get(next) ?? 1;
-      if (existingNextStep <= minStep) {
-        stepOf.set(next, minStep + 1);
-      }
-      const nextDeg = (inDegree.get(next) ?? 0) - 1;
-      inDegree.set(next, nextDeg);
-      if (nextDeg === 0) {
-        queue.push(next);
-      }
+      const nextStep = stepOf.get(next) ?? 1;
+      if (nextStep <= step) stepOf.set(next, step + 1);
+      const nextDegree = (inDegree.get(next) ?? 0) - 1;
+      inDegree.set(next, nextDegree);
+      if (nextDegree === 0) queue.push(next);
     }
   }
 
-  const cycles = connected.filter((t) => !visited.has(t));
-
-  // Place unconnected tickets in Step 1 (safe to run in parallel with step 1).
-  for (const t of unconnected) {
-    stepOf.set(t, 1);
-  }
+  const unprocessed = connected.filter((ticket) => !visited.has(ticket));
+  const cycleNodes = findCycleNodes(connected, directedOut);
+  const finalBlockedTicketSet = new Set(blockedTicketSet);
+  for (const ticket of unprocessed) finalBlockedTicketSet.add(ticket);
+  for (const ticket of unconnected) stepOf.set(ticket, 1);
 
   const stepBuckets = new Map<number, string[]>();
-  for (const [ticket, stepNum] of stepOf.entries()) {
-    const list = stepBuckets.get(stepNum) ?? [];
-    list.push(ticket);
-    stepBuckets.set(stepNum, list);
+  for (const [ticket, step] of stepOf.entries()) {
+    const group = stepBuckets.get(step) ?? [];
+    group.push(ticket);
+    stepBuckets.set(step, group);
   }
-
-  const steps: LaneStep[] = [...stepBuckets.entries()]
-    .sort((a, b) => a[0] - b[0])
+  const steps = [...stepBuckets.entries()]
+    .sort((left, right) => left[0] - right[0])
     .map(([step, tickets]) => ({ step, tickets }));
+
+  const blockedTickets = uniqueTickets.filter((ticket) => finalBlockedTicketSet.has(ticket));
+  const cycles = uniqueTickets.filter((ticket) => cycleNodes.has(ticket));
+  const note =
+    blockedPairs.length > 0 || duplicateGroups.length > 0 || cycles.length > 0
+      ? 'Conflicts, duplicate-work groups, and dependency cycles need human resolution and are not placed in execution steps.'
+      : 'No known collision means no overlap was detected in checked fields; it does not guarantee tickets are safe.';
 
   return {
     steps,
     duplicateGroups,
+    blockedPairs,
+    blockedTickets,
     cycles,
     unconnected,
-    note: 'No known collision means no overlap was detected in checked fields; it does not guarantee tickets are safe.',
+    note,
   };
 }

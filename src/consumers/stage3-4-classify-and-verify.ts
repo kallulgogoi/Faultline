@@ -4,13 +4,16 @@ import {
   type AnalyzerTicketInput,
   buildTicketSearchText,
   type ClassifySide,
+  type FootprintEntry,
+  type SharedEntityMatch,
   verifyQuoteInText,
 } from '../core/contracts';
 import { canonicalPair } from '../core/collision-rules-and-ranking';
 import { type FaultlineRepository } from '../db/faultline-repository';
-import { type RankedCandidate } from './stage1-2-extract-and-match';
+import { type ShortlistedCandidatePair } from './stage1-2-extract-and-match';
 
 export const DEFAULT_DAILY_TOKEN_BUDGET = 100_000;
+const CLASSIFICATION_PROMPT_OVERHEAD_CHARS = 3000;
 
 export function getDailyTokenBudgetFromEnv(
   raw: string | undefined = process.env.DAILY_TOKEN_BUDGET,
@@ -29,13 +32,14 @@ export async function ensureDailyBudget(
   repo: FaultlineRepository,
   usageDate: string,
   budget: number,
+  estimatedNextCallTokens = 0,
 ): Promise<void> {
   const row = await repo.getDailyUsage(usageDate);
-  if (!row) {
-    return;
-  }
-  const used = Number(row.input_tokens) + Number(row.output_tokens);
-  if (used >= budget) {
+  const used = row
+    ? Number(row.input_tokens) + Number(row.output_tokens)
+    : 0;
+  const estimate = Math.max(0, Math.ceil(estimatedNextCallTokens));
+  if (used + estimate > budget) {
     throw new AnalyzerError(
       'Daily token budget exceeded',
       'BUDGET_EXCEEDED',
@@ -66,27 +70,13 @@ export async function withTransientRetry<T>(
   }
 }
 
-export function selectRiskiestPerPair(
-  candidates: readonly RankedCandidate[],
-): RankedCandidate[] {
-  const seenIssues = new Set<string>();
-  const uniquePairs: RankedCandidate[] = [];
-  for (const candidate of candidates) {
-    if (seenIssues.has(candidate.otherIssueId)) {
-      continue;
-    }
-    seenIssues.add(candidate.otherIssueId);
-    uniquePairs.push(candidate);
-  }
-  return uniquePairs;
-}
-
 export interface Stage34Params {
   readonly repo: FaultlineRepository;
   readonly analyzer: Analyzer;
   readonly selfTicket: AnalyzerTicketInput;
   readonly selfHash: string;
-  readonly candidates: readonly RankedCandidate[];
+  readonly selfFootprints?: readonly FootprintEntry[];
+  readonly candidates: readonly ShortlistedCandidatePair[];
   readonly usageDate: string;
   readonly dailyBudget: number;
   readonly nowMs?: number;
@@ -97,36 +87,75 @@ export async function runStage34Classification(
 ): Promise<{ classified: number; skipped: number }> {
   const { repo, analyzer, selfTicket, selfHash, usageDate, dailyBudget } = params;
   const nowMs = params.nowMs ?? Date.now();
-  const perPair = selectRiskiestPerPair(params.candidates);
+  const candidatePairs = params.candidates;
 
   let classified = 0;
   let skipped = 0;
 
-  for (const match of perPair) {
+  for (const candidatePair of candidatePairs) {
+    // The shortlisted pair carries every matching footprint relationship.
+    // The classifier receives the complete set in one LLM request.
+    const match = candidatePair.matches[0];
+    if (!match) continue;
     const otherRow = match.otherRow;
     const otherId = String(otherRow.issue_id);
     const pair = canonicalPair(selfTicket.issueId, otherId);
 
-    const selfSide: ClassifySide = {
-      ...selfTicket,
-      footprint: match.selfEntry,
-    };
-    const otherSide: ClassifySide = {
+    const otherTicket = {
       issueId: otherId,
       issueKey: otherRow.issue_key,
       summary: otherRow.summary,
       description: otherRow.description_text,
-      footprint: {
-        entity: otherRow.entity_key,
-        entityType: otherRow.entity_type,
-        operation: otherRow.operation,
-        assumption: otherRow.assumption,
-        quote: otherRow.quote,
-      },
     };
-
-    const sideA = pair.swapped ? otherSide : selfSide;
-    const sideB = pair.swapped ? selfSide : otherSide;
+    const storedOtherFootprints = await repo.getCurrentFootprints(otherId);
+    const otherFootprints: FootprintEntry[] = storedOtherFootprints.map((row) => ({
+      entity: row.entity_key,
+      entityType: row.entity_type,
+      operation: row.operation,
+      assumption: row.assumption,
+      quote: row.quote,
+    }));
+    const selfFootprints = params.selfFootprints ?? candidatePair.matches.map((item) => item.selfEntry);
+    const matchedOtherFootprints = candidatePair.matches.map((item) => ({
+      entity: item.otherRow.entity_key,
+      entityType: item.otherRow.entity_type,
+      operation: item.otherRow.operation,
+      assumption: item.otherRow.assumption,
+      quote: item.otherRow.quote,
+    }));
+    const allOtherFootprints = otherFootprints.length > 0 ? otherFootprints : matchedOtherFootprints;
+    const sharedEntities: SharedEntityMatch[] = candidatePair.matches.map((relationship) => {
+      const otherFootprint: FootprintEntry = {
+        entity: relationship.otherRow.entity_key,
+        entityType: relationship.otherRow.entity_type,
+        operation: relationship.otherRow.operation,
+        assumption: relationship.otherRow.assumption,
+        quote: relationship.otherRow.quote,
+      };
+      return {
+        entity: relationship.sharedEntity,
+        footprintA: pair.swapped ? otherFootprint : relationship.selfEntry,
+        footprintB: pair.swapped ? relationship.selfEntry : otherFootprint,
+      };
+    });
+    const sideA: ClassifySide = pair.swapped
+      ? {
+          ...otherTicket,
+          footprints: allOtherFootprints,
+        }
+      : {
+          ...selfTicket,
+          footprints: selfFootprints,
+        };
+    const sideB: ClassifySide = pair.swapped
+      ? {
+          ...selfTicket,
+          footprints: selfFootprints,
+        }
+      : {
+          ...otherTicket,
+          footprints: allOtherFootprints,
+        };
     const hashA = pair.swapped ? otherRow.content_hash : selfHash;
     const hashB = pair.swapped ? selfHash : otherRow.content_hash;
 
@@ -135,37 +164,67 @@ export async function runStage34Classification(
       existing !== null &&
       existing.hash_a === hashA &&
       existing.hash_b === hashB &&
-      (existing.state === 'dismissed' || existing.state === 'active')
+      (existing.state === 'dismissed' ||
+        (existing.state === 'active' && Boolean(existing.shared_entities_json)))
     ) {
       skipped += 1;
       continue;
     }
 
-    await ensureDailyBudget(repo, usageDate, dailyBudget);
+    const estimatedTokens = Math.ceil(
+      (CLASSIFICATION_PROMPT_OVERHEAD_CHARS +
+        JSON.stringify({ sideA, sideB, sharedEntities }).length) /
+        3,
+    ) + 1000;
+    await ensureDailyBudget(repo, usageDate, dailyBudget, estimatedTokens * 2);
 
-    const verdict = await withTransientRetry(() =>
-      analyzer.classify(sideA, sideB, match.sharedEntity),
-    );
-    await repo.addDailyUsage(usageDate, verdict.usage);
+    let classificationAttempts = 0;
+    let verdict: Awaited<ReturnType<Analyzer['classify']>>;
+    try {
+      verdict = await withTransientRetry(() => {
+        classificationAttempts += 1;
+        return analyzer.classify(sideA, sideB, sharedEntities);
+      });
+    } catch (err) {
+      if (classificationAttempts > 0) {
+        await repo.addDailyUsage(usageDate, {
+          inputTokens: classificationAttempts * estimatedTokens,
+          outputTokens: 0,
+        });
+      }
+      throw err;
+    }
+    await repo.addDailyUsage(usageDate, {
+      inputTokens: verdict.usage.inputTokens +
+        Math.max(0, classificationAttempts - 1) * estimatedTokens,
+      outputTokens: verdict.usage.outputTokens,
+    });
 
     // Stage 4 quote verification against current ticket text.
     const textA = buildTicketSearchText(sideA.summary, sideA.description);
     const textB = buildTicketSearchText(sideB.summary, sideB.description);
+    const supportsPrimaryRelationship = sharedEntities.some(
+      (relationship) =>
+        relationship.entity === verdict.primaryEntity &&
+        verifyQuoteInText(verdict.quoteA, relationship.footprintA.quote) &&
+        verifyQuoteInText(verdict.quoteB, relationship.footprintB.quote),
+    );
     if (
+      !supportsPrimaryRelationship ||
       !verifyQuoteInText(verdict.quoteA, textA) ||
       !verifyQuoteInText(verdict.quoteB, textB)
     ) {
-      console.error(
-        `faultline quote verification failed issueA=${pair.issueA} issueB=${pair.issueB}`,
+      throw new AnalyzerError(
+        `Classifier evidence failed verification for ${pair.issueA} and ${pair.issueB}`,
+        'INVALID_OUTPUT',
+        false,
       );
-      skipped += 1;
-      continue;
     }
 
     await repo.upsertCollision({
       issueA: pair.issueA,
       issueB: pair.issueB,
-      entityKey: match.sharedEntity,
+      entityKey: verdict.primaryEntity,
       verdict: verdict.verdict,
       direction: verdict.direction,
       suggestedOrder: verdict.suggestedOrder,
@@ -173,6 +232,7 @@ export async function runStage34Classification(
       confidence: verdict.confidence,
       quoteA: verdict.quoteA,
       quoteB: verdict.quoteB,
+      sharedEntities,
       hashA,
       hashB,
       state: 'active',

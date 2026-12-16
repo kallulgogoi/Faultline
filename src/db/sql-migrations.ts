@@ -114,6 +114,10 @@ export const MIGRATIONS: readonly MigrationStep[] = [
       calls_count INT NOT NULL DEFAULT 0
     )`,
   },
+  {
+    name: 'v013_add_collision_shared_entities',
+    statement: `ALTER TABLE collision ADD COLUMN shared_entities_json MEDIUMTEXT NULL`,
+  },
 ];
 
 export interface MigrationRunnerLike {
