@@ -116,6 +116,18 @@ export interface ScanJobRow {
   updated_at: number;
 }
 
+export interface FeedbackRow {
+  id: string;
+  collision_id: string;
+  choice: string;
+  reason: string;
+  created_at: number;
+}
+
+export interface DismissedCollisionRow extends CollisionWithIssuesRow {
+  dismiss_reason: string;
+}
+
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   enabledProjects: [],
   linkTypes: {
@@ -638,16 +650,108 @@ export class FaultlineRepository {
       .prepare(`UPDATE collision SET state = 'dismissed', updated_at = ? WHERE id = ?`)
       .bindParams(nowMs, collisionId)
       .execute();
+    await this.recordFeedback(collisionId, 'dismissed', reason, nowMs);
+  }
+
+  async recordFeedback(
+    collisionId: string,
+    choice: 'linked' | 'noted' | 'dismissed',
+    reason: string,
+    nowMs = Date.now(),
+  ): Promise<void> {
     await this.db
       .prepare(
         `INSERT INTO feedback (id, collision_id, choice, reason, created_at)
-         VALUES (?, ?, 'dismissed', ?, ?)`,
+         VALUES (?, ?, ?, ?, ?)`,
       )
-      .bindParams(randomUUID(), collisionId, reason, nowMs)
+      .bindParams(randomUUID(), collisionId, choice, reason, nowMs)
       .execute();
   }
 
-  async getRunningScanJob(): Promise<ScanJobRow | null> {
+  async listFeedbackForCollisions(
+    collisionIds: readonly string[],
+  ): Promise<Map<string, { linkedType: string | null; notePosted: boolean }>> {
+    const out = new Map<string, { linkedType: string | null; notePosted: boolean }>();
+    if (collisionIds.length === 0) {
+      return out;
+    }
+    const placeholders = collisionIds.map(() => '?').join(', ');
+    const res = await this.db
+      .prepare<FeedbackRow>(
+        `SELECT id, collision_id, choice, reason, created_at
+         FROM feedback
+         WHERE collision_id IN (${placeholders})
+         ORDER BY created_at ASC`,
+      )
+      .bindParams(...collisionIds)
+      .execute();
+
+    for (const row of res.rows) {
+      const current = out.get(row.collision_id) ?? {
+        linkedType: null,
+        notePosted: false,
+      };
+      if (row.choice === 'linked') {
+        current.linkedType = row.reason;
+      } else if (row.choice === 'noted') {
+        current.notePosted = true;
+      }
+      out.set(row.collision_id, current);
+    }
+    return out;
+  }
+
+  async listDismissedCollisionsForProject(
+    projectKey: string,
+  ): Promise<DismissedCollisionRow[]> {
+    const res = await this.db
+      .prepare<CollisionWithIssuesRow>(
+        `SELECT c.id, c.issue_a, c.issue_b, c.entity_key, c.verdict, c.direction,
+                c.suggested_order, c.reason, c.confidence, c.quote_a, c.quote_b,
+                c.hash_a, c.hash_b, c.state, c.updated_at,
+                a.issue_key AS issue_a_key, a.project_key AS issue_a_project,
+                a.summary AS issue_a_summary, a.content_hash AS issue_a_hash, a.is_open AS issue_a_open,
+                b.issue_key AS issue_b_key, b.project_key AS issue_b_project,
+                b.summary AS issue_b_summary, b.content_hash AS issue_b_hash, b.is_open AS issue_b_open
+         FROM collision c
+         INNER JOIN issue_state a ON a.issue_id = c.issue_a
+         INNER JOIN issue_state b ON b.issue_id = c.issue_b
+         WHERE (a.project_key = ? OR b.project_key = ?)
+           AND c.state = 'dismissed'
+         ORDER BY c.updated_at DESC`,
+      )
+      .bindParams(projectKey, projectKey)
+      .execute();
+
+    if (res.rows.length === 0) {
+      return [];
+    }
+    const ids = res.rows.map((r) => r.id);
+    const placeholders = ids.map(() => '?').join(', ');
+    const fbRes = await this.db
+      .prepare<FeedbackRow>(
+        `SELECT id, collision_id, choice, reason, created_at
+         FROM feedback
+         WHERE collision_id IN (${placeholders}) AND choice = 'dismissed'
+         ORDER BY created_at DESC`,
+      )
+      .bindParams(...ids)
+      .execute();
+
+    const reasonByCol = new Map<string, string>();
+    for (const fb of fbRes.rows) {
+      if (!reasonByCol.has(fb.collision_id)) {
+        reasonByCol.set(fb.collision_id, fb.reason);
+      }
+    }
+
+    return res.rows.map((row) => ({
+      ...row,
+      dismiss_reason: reasonByCol.get(row.id) ?? '',
+    }));
+  }
+
+  async getRunningScanJob(maxAgeMs = 5 * 60 * 1000): Promise<ScanJobRow | null> {
     const res = await this.db
       .prepare<ScanJobRow>(
         `SELECT id, project_key, status, total_issues, processed_issues, updated_at
@@ -658,7 +762,20 @@ export class FaultlineRepository {
       )
       .bindParams()
       .execute();
-    return res.rows[0] ?? null;
+    const row = res.rows[0] ?? null;
+    if (!row) {
+      return null;
+    }
+    if (Date.now() - Number(row.updated_at) > maxAgeMs) {
+      await this.updateScanJob({
+        id: row.id,
+        status: 'failed',
+        totalIssues: row.total_issues,
+        processedIssues: row.processed_issues,
+      });
+      return null;
+    }
+    return row;
   }
 
   async getLatestScanJob(): Promise<ScanJobRow | null> {

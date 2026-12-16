@@ -52,6 +52,8 @@ export interface VisibleCollisionCard {
   readonly entityKey: string;
   readonly verdict: string;
   readonly direction: string;
+  readonly firstKey: string;
+  readonly secondKey: string;
   readonly confidence: string;
   readonly reason: string;
   readonly suggestedOrder: string;
@@ -60,19 +62,25 @@ export interface VisibleCollisionCard {
   readonly otherKey: string;
   readonly otherSummary: string;
   readonly otherQuote: string;
+  readonly linkedType: string | null;
+  readonly notePosted: boolean;
   readonly updatedAt: number;
 }
 
 function toCard(
   row: CollisionWithIssuesRow,
   currentIssueId: string,
+  feedback: { linkedType: string | null; notePosted: boolean } | undefined,
 ): VisibleCollisionCard {
   const isA = String(row.issue_a) === currentIssueId;
+  const bFirst = row.direction === 'b_before_a';
   return {
     id: row.id,
     entityKey: row.entity_key,
     verdict: row.verdict,
     direction: row.direction,
+    firstKey: bFirst ? row.issue_b_key : row.issue_a_key,
+    secondKey: bFirst ? row.issue_a_key : row.issue_b_key,
     confidence: row.confidence,
     reason: row.reason,
     suggestedOrder: row.suggested_order,
@@ -81,6 +89,8 @@ function toCard(
     otherKey: isA ? row.issue_b_key : row.issue_a_key,
     otherSummary: isA ? row.issue_b_summary : row.issue_a_summary,
     otherQuote: isA ? row.quote_b : row.quote_a,
+    linkedType: feedback?.linkedType ?? null,
+    notePosted: feedback?.notePosted ?? false,
     updatedAt: row.updated_at,
   };
 }
@@ -103,12 +113,15 @@ resolver.define('getIssueCollisions', async (req) => {
   ]);
   const visible = await filterVisibleIssueIds(allIds);
 
-  const cards = rawCollisions
-    .filter(
-      (c) =>
-        visible.has(String(c.issue_a)) && visible.has(String(c.issue_b)),
-    )
-    .map((c) => toCard(c, issueId));
+  const visibleRows = rawCollisions.filter(
+    (c) => visible.has(String(c.issue_a)) && visible.has(String(c.issue_b)),
+  );
+  const feedbackMap = await repo.listFeedbackForCollisions(
+    visibleRows.map((c) => c.id),
+  );
+  const cards = visibleRows.map((c) =>
+    toCard(c, issueId, feedbackMap.get(c.id)),
+  );
 
   let uiState: 'waiting' | 'collisions' | 'clean' | 'vague' | 'error' =
     'waiting';
@@ -178,11 +191,13 @@ resolver.define('linkIssues', async (req) => {
   const payload = req.payload as {
     collisionId?: unknown;
     linkTypeName?: unknown;
+    reverseDirection?: unknown;
   };
   return linkCollisionIssues({
     repo: new FaultlineRepository(),
     collisionId: validateNonEmptyText(payload.collisionId, 64),
     linkTypeName: validateNonEmptyText(payload.linkTypeName, 64),
+    reverseDirection: payload.reverseDirection === true,
   });
 });
 
@@ -234,13 +249,14 @@ resolver.define('getProjectOverview', async (req) => {
     throw new Error('Project key missing from context');
   }
 
-  const [rawCollisions, isAdmin, latestScan] = await Promise.all([
+  const [rawCollisions, rawDismissed, isAdmin, latestScan] = await Promise.all([
     repo.listCollisionsForProject(projectKey),
+    repo.listDismissedCollisionsForProject(projectKey),
     checkUserIsAdmin(projectKey),
     repo.getLatestScanJob(),
   ]);
 
-  const allIds = rawCollisions.flatMap((c) => [
+  const allIds = [...rawCollisions, ...rawDismissed].flatMap((c) => [
     String(c.issue_a),
     String(c.issue_b),
   ]);
@@ -248,15 +264,24 @@ resolver.define('getProjectOverview', async (req) => {
   const visibleRows = rawCollisions.filter(
     (c) => visible.has(String(c.issue_a)) && visible.has(String(c.issue_b)),
   );
+  const visibleDismissed = rawDismissed.filter(
+    (c) => visible.has(String(c.issue_a)) && visible.has(String(c.issue_b)),
+  );
+  const feedbackMap = await repo.listFeedbackForCollisions(
+    visibleRows.map((c) => c.id),
+  );
 
   const counts = {
     conflict: 0,
     ordering_dependency: 0,
     duplicate_work: 0,
     benign_overlap: 0,
+    dismissed: visibleDismissed.length,
   };
   for (const row of visibleRows) {
-    counts[row.verdict] += 1;
+    if (row.verdict in counts) {
+      counts[row.verdict] += 1;
+    }
   }
 
   return {
@@ -266,15 +291,28 @@ resolver.define('getProjectOverview', async (req) => {
     isAdmin,
     counts,
     latestScan,
-    collisions: visibleRows.map((row) => ({
+    collisions: visibleRows.map((row) => {
+      const fb = feedbackMap.get(row.id);
+      return {
+        id: row.id,
+        issueAKey: row.issue_a_key,
+        issueBKey: row.issue_b_key,
+        entityKey: row.entity_key,
+        verdict: row.verdict,
+        confidence: row.confidence,
+        reason: row.reason,
+        suggestedOrder: row.suggested_order,
+        linkedType: fb?.linkedType ?? null,
+        notePosted: fb?.notePosted ?? false,
+      };
+    }),
+    dismissedCollisions: visibleDismissed.map((row) => ({
       id: row.id,
       issueAKey: row.issue_a_key,
       issueBKey: row.issue_b_key,
       entityKey: row.entity_key,
       verdict: row.verdict,
-      confidence: row.confidence,
-      reason: row.reason,
-      suggestedOrder: row.suggested_order,
+      dismissReason: row.dismiss_reason,
     })),
   };
 });
@@ -432,17 +470,77 @@ resolver.define('getSuggestedLanes', async (req) => {
     (c) => visible.has(String(c.issue_a)) && visible.has(String(c.issue_b)),
   );
 
-  const requestedKeys =
-    typeof payload?.issueKeys === 'string' && payload.issueKeys.trim().length > 0
-      ? payload.issueKeys
-          .split(/[\s,]+/)
-          .map((k) => k.trim().toUpperCase())
-          .filter((k) => /^[A-Z0-9_]+-\d+$/.test(k))
-      : [
-          ...new Set(
-            visibleRows.flatMap((r) => [r.issue_a_key, r.issue_b_key]),
-          ),
-        ];
+  const rawInput = typeof payload?.issueKeys === 'string' ? payload.issueKeys.trim() : '';
+  const tokens = rawInput
+    ? [...new Set(rawInput.split(/[\s,;]+/).map((k) => k.trim().toUpperCase()).filter(Boolean))]
+    : [];
+
+  const validInputKeys: string[] = [];
+  const invalidTokens: string[] = [];
+  for (const token of tokens) {
+    if (/^[A-Z0-9_]+-\d+$/.test(token)) {
+      validInputKeys.push(token);
+    } else {
+      invalidTokens.push(token);
+    }
+  }
+
+  if (tokens.length > 0 && validInputKeys.length === 0) {
+    return {
+      ok: false,
+      message: `No valid ticket keys found (${invalidTokens.join(', ')}). Use keys like ${projectKey}-1, ${projectKey}-2.`,
+    };
+  }
+
+  let requestedKeys: string[];
+  let missingKeys: string[] = [];
+
+  if (validInputKeys.length > 0) {
+    // Verify entered ticket keys exist and are visible to the user (asUser).
+    const lookupRes = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        jql: `key in (${validInputKeys.join(',')})`,
+        maxResults: validInputKeys.length,
+        fields: ['key'],
+      }),
+    });
+
+    if (!lookupRes.ok) {
+      return {
+        ok: false,
+        message: 'Could not verify ticket keys in Jira. Please try again.',
+      };
+    }
+
+    const lookupData = (await lookupRes.json()) as {
+      issues?: Array<{ key?: unknown }>;
+    };
+    const foundSet = new Set(
+      (lookupData.issues ?? [])
+        .map((i) => (typeof i.key === 'string' ? i.key.toUpperCase() : ''))
+        .filter(Boolean),
+    );
+    requestedKeys = validInputKeys.filter((k) => foundSet.has(k));
+    missingKeys = validInputKeys.filter((k) => !foundSet.has(k));
+
+    if (requestedKeys.length === 0) {
+      return {
+        ok: false,
+        message: `Ticket(s) not found or you do not have access: ${missingKeys.join(', ')}.`,
+      };
+    }
+  } else {
+    requestedKeys = [
+      ...new Set(
+        visibleRows.flatMap((r) => [r.issue_a_key, r.issue_b_key]),
+      ),
+    ];
+  }
 
   const lanes = buildSuggestedLanes(
     requestedKeys,
@@ -455,7 +553,13 @@ resolver.define('getSuggestedLanes', async (req) => {
     })),
   );
 
-  return { ok: true, lanes };
+  return {
+    ok: true,
+    lanes,
+    plannedKeys: requestedKeys,
+    ignoredTokens: invalidTokens,
+    missingKeys,
+  };
 });
 
 export const handler = resolver.getDefinitions();

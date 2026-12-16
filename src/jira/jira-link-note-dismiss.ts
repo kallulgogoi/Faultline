@@ -56,6 +56,7 @@ export async function linkCollisionIssues(params: {
   repo: FaultlineRepository;
   collisionId: string;
   linkTypeName: string;
+  reverseDirection?: boolean;
   requestAsUser?: JiraRequester;
 }): Promise<ActionResult> {
   const requestAsUser = params.requestAsUser ?? defaultUserRequester();
@@ -88,10 +89,10 @@ export async function linkCollisionIssues(params: {
     };
   }
 
-  const inwardKey =
-    row.direction === 'b_before_a' ? row.issue_b_key : row.issue_a_key;
-  const outwardKey =
-    row.direction === 'b_before_a' ? row.issue_a_key : row.issue_b_key;
+  const defaultBFirst = row.direction === 'b_before_a';
+  const bFirst = params.reverseDirection ? !defaultBFirst : defaultBFirst;
+  const inwardKey = bFirst ? row.issue_b_key : row.issue_a_key;
+  const outwardKey = bFirst ? row.issue_a_key : row.issue_b_key;
 
   // Check existing links first (prevents duplicates on double click or existing link).
   const checkRes = await requestAsUser(
@@ -117,6 +118,7 @@ export async function linkCollisionIssues(params: {
       return sameType && targetKey === outwardKey;
     });
     if (alreadyExists) {
+      await params.repo.recordFeedback(row.id, 'linked', linkTypeName);
       return {
         ok: true,
         alreadyLinked: true,
@@ -145,6 +147,7 @@ export async function linkCollisionIssues(params: {
     };
   }
 
+  await params.repo.recordFeedback(row.id, 'linked', linkTypeName);
   return {
     ok: true,
     message: `Linked ${inwardKey} and ${outwardKey} (${linkTypeName}).`,
@@ -322,6 +325,7 @@ export async function postCollisionNote(params: {
     };
   }
 
+  await params.repo.recordFeedback(row.id, 'noted', 'Note posted to both tickets');
   return {
     ok: true,
     postedTo,

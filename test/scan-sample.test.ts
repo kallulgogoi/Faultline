@@ -22,7 +22,7 @@ describe('backlog scan and sample tickets', () => {
                         status: 'running',
                         total_issues: 10,
                         processed_issues: 5,
-                        updated_at: 1,
+                        updated_at: Date.now(),
                       },
                     ],
                   } as Result<T>);
