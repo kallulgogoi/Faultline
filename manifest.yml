@@ -212,10 +212,3 @@ app:
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/dc9ebc7d-5fcc-4f59-9fc5-850de5e16868
-  rovo:
-    tag: faultln
-    description: Jira ticket collision detection, evidence and safe work ordering
-    keywords:
-      - jira-collisions
-      - ticket-risks
-      - work-order
